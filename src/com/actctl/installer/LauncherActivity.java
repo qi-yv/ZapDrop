@@ -17,6 +17,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -36,6 +37,11 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -50,8 +56,18 @@ public class LauncherActivity extends Activity {
     static final int REQ_PERM = 1001;
     static final int REQ_NOTIF = 1002;
     static final int REQ_PICK = 1003;
+    static final String TAG = "ZapDrop";
+
+    // 设置页「获取更新」检查路径：优先读仓库 update.json（raw / jsDelivr 双通道），不可用时回退 GitHub Releases API
+    static final String[] UPDATE_MANIFEST_URLS = {
+            "https://raw.githubusercontent.com/qi-yv/ZapDrop/main/update.json",
+            "https://cdn.jsdelivr.net/gh/qi-yv/ZapDrop@main/update.json"
+    };
+    static final String UPDATE_API_URL = "https://api.github.com/repos/qi-yv/ZapDrop/releases/latest";
+    static final String UPDATE_FALLBACK_URL = "https://github.com/qi-yv/ZapDrop/releases/latest";
 
     final Handler ui = new Handler(Looper.getMainLooper());
+    volatile boolean updateChecking = false;
     FrameLayout root;
     WebView web;
     boolean pageReady = false;
@@ -540,7 +556,46 @@ public class LauncherActivity extends Activity {
         @JavascriptInterface
         public void checkUpdate() {
             ui.post(new Runnable() {
-                public void run() { jsToast("当前已是最新版本 v" + appVersion()); }
+                public void run() {
+                    if (updateChecking) return;
+                    updateChecking = true;
+                    new Thread(new Runnable() {
+                        public void run() {
+                            final UpdateInfo info = fetchLatestRelease();
+                            ui.post(new Runnable() {
+                                public void run() {
+                                    updateChecking = false;
+                                    String cur = appVersion();
+                                    if (info.error != null && info.error.length() > 0) {
+                                        dispatchUpdateResult("error", cur, "", info.error);
+                                    } else if (compareVersions(info.version, cur) > 0) {
+                                        dispatchUpdateResult("available", info.version, info.url, info.fallbackUrl);
+                                    } else {
+                                        dispatchUpdateResult("latest", cur, info.url, info.fallbackUrl);
+                                    }
+                                }
+                            });
+                        }
+                    }, "actctl-update-check").start();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void openUpdateUrl(final String url, final String fallback) {
+            ui.post(new Runnable() {
+                public void run() {
+                    String target = safeUpdateUrl(url);
+                    if (target.length() == 0) target = safeUpdateUrl(fallback);
+                    if (target.length() == 0) target = UPDATE_FALLBACK_URL;
+                    try {
+                        Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(target));
+                        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(i);
+                    } catch (Throwable t) {
+                        jsToast("无法打开浏览器，请手动访问 GitHub Releases");
+                    }
+                }
             });
         }
 
@@ -672,7 +727,159 @@ public class LauncherActivity extends Activity {
             String v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
             if (v != null && v.length() > 0) return v;
         } catch (Throwable t) { }
-        return "13.14";
+        return "13.73";
+    }
+
+    static class UpdateInfo {
+        String version = "";
+        String url = "";
+        String fallbackUrl = "";
+        String pageUrl = "";
+        String error = "";
+    }
+
+    /** 读取更新源文本；失败返回 null 并记录日志 */
+    String httpGetText(String endpoint, int timeoutMs) {
+        HttpURLConnection conn = null;
+        try {
+            URL u = new URL(endpoint);
+            conn = (HttpURLConnection) u.openConnection();
+            conn.setConnectTimeout(timeoutMs);
+            conn.setReadTimeout(timeoutMs);
+            conn.setRequestMethod("GET");
+            conn.setRequestProperty("Accept", "application/json, text/plain, */*");
+            conn.setRequestProperty("User-Agent", "ZapDrop/" + appVersion());
+            conn.setInstanceFollowRedirects(true);
+            int code = conn.getResponseCode();
+            if (code != HttpURLConnection.HTTP_OK) {
+                Log.w(TAG, "update fetch HTTP " + code + " @ " + endpoint);
+                return null;
+            }
+            StringBuilder sb = new StringBuilder();
+            BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), "UTF-8"));
+            String line;
+            while ((line = br.readLine()) != null) sb.append(line);
+            br.close();
+            return sb.toString();
+        } catch (Throwable t) {
+            Log.w(TAG, "update fetch fail @ " + endpoint + ": " + t);
+            return null;
+        } finally {
+            if (conn != null) { try { conn.disconnect(); } catch (Throwable t) { } }
+        }
+    }
+
+    /** 依次读取 update.json（GitHub raw / jsDelivr），都失败时回退 GitHub Releases 最新发布接口 */
+    UpdateInfo fetchLatestRelease() {
+        UpdateInfo info = new UpdateInfo();
+        for (int i = 0; i < UPDATE_MANIFEST_URLS.length; i++) {
+            String body = httpGetText(UPDATE_MANIFEST_URLS[i], 5000);
+            if (body == null || body.length() == 0) continue;
+            try {
+                JSONObject obj = new JSONObject(body);
+                String ver = normalizeVersion(obj.optString("version", ""));
+                if (ver.length() == 0) continue;
+                info.version = ver;
+                info.url = obj.optString("url", "").trim();
+                info.fallbackUrl = obj.optString("fallback_url", "").trim();
+                info.pageUrl = obj.optString("page", "").trim();
+                if (info.url.length() == 0) info.url = info.fallbackUrl;
+                if (info.fallbackUrl.length() == 0 && info.pageUrl.length() > 0) info.fallbackUrl = info.pageUrl;
+                if (info.url.length() == 0) info.url = UPDATE_FALLBACK_URL;
+                return info;
+            } catch (Throwable t) {
+                Log.w(TAG, "update manifest parse fail @" + UPDATE_MANIFEST_URLS[i] + ": " + t);
+            }
+        }
+        String body = httpGetText(UPDATE_API_URL, 5000);
+        if (body != null && body.length() > 0) {
+            try {
+                JSONObject obj = new JSONObject(body);
+                info.version = normalizeVersion(obj.optString("tag_name", ""));
+                if (info.version.length() == 0) {
+                    info.error = "检查更新失败：版本信息无效";
+                    return info;
+                }
+                String htmlUrl = obj.optString("html_url", "").trim();
+                String apkUrl = "";
+                JSONArray assets = obj.optJSONArray("assets");
+                if (assets != null) {
+                    for (int i = 0; i < assets.length(); i++) {
+                        JSONObject a = assets.optJSONObject(i);
+                        if (a == null) continue;
+                        String name = a.optString("name", "");
+                        String dl = a.optString("browser_download_url", "").trim();
+                        if (name.toLowerCase().endsWith(".apk") && dl.length() > 0) {
+                            apkUrl = dl;
+                            break;
+                        }
+                    }
+                }
+                info.url = apkUrl.length() > 0 ? apkUrl : (htmlUrl.length() > 0 ? htmlUrl : UPDATE_FALLBACK_URL);
+                info.fallbackUrl = htmlUrl.length() > 0 ? htmlUrl : UPDATE_FALLBACK_URL;
+                info.pageUrl = htmlUrl;
+                return info;
+            } catch (Throwable t) {
+                Log.w(TAG, "update api parse fail: " + t);
+            }
+        }
+        info.error = "检查更新失败，请检查网络后重试";
+        return info;
+    }
+
+    static String normalizeVersion(String raw) {
+        String s = raw == null ? "" : raw.trim();
+        if (s.startsWith("v") || s.startsWith("V")) s = s.substring(1);
+        int end = 0;
+        boolean dot = false;
+        while (end < s.length()) {
+            char c = s.charAt(end);
+            if (c >= '0' && c <= '9') { dot = false; end++; }
+            else if (c == '.' && end > 0 && !dot) { dot = true; end++; }
+            else break;
+        }
+        while (end > 0 && s.charAt(end - 1) == '.') end--;
+        return s.substring(0, end);
+    }
+
+    static int compareVersions(String a, String b) {
+        if (a == null) a = "";
+        if (b == null) b = "";
+        String[] pa = a.split("\\.");
+        String[] pb = b.split("\\.");
+        int n = Math.max(pa.length, pb.length);
+        for (int i = 0; i < n; i++) {
+            int va = 0, vb = 0;
+            try { va = i < pa.length ? Integer.parseInt(pa[i]) : 0; } catch (Throwable t) { }
+            try { vb = i < pb.length ? Integer.parseInt(pb[i]) : 0; } catch (Throwable t) { }
+            if (va != vb) return va > vb ? 1 : -1;
+        }
+        return 0;
+    }
+
+    static String safeUpdateUrl(String raw) {
+        String u = raw == null ? "" : raw.trim();
+        if (u.startsWith("https://github.com/qi-yv/ZapDrop/")
+                || u.startsWith("https://api.github.com/repos/qi-yv/ZapDrop/")
+                || u.startsWith("https://raw.githubusercontent.com/qi-yv/ZapDrop/")
+                || u.startsWith("https://cdn.jsdelivr.net/gh/qi-yv/ZapDrop@")) {
+            return u;
+        }
+        return "";
+    }
+
+    void dispatchUpdateResult(String status, String version, String url, String fallbackUrl) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("status", status == null ? "error" : status);
+            o.put("version", version == null ? "" : version);
+            o.put("url", url == null ? "" : url);
+            o.put("fallback", fallbackUrl == null ? "" : fallbackUrl);
+            evalJs("window.__app&&window.__app.onUpdateResult&&window.__app.onUpdateResult(" + o.toString() + ");");
+        } catch (Throwable t) { }
+        if ("available".equals(status)) jsToast("发现新版本 v" + version);
+        else if ("latest".equals(status)) jsToast("当前已是最新版本 v" + version);
+        else jsToast("检查更新失败，请检查网络后重试");
     }
 
     String deviceName() {

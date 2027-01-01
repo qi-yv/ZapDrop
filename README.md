@@ -6,8 +6,8 @@
 
 - 应用名：ZapDrop
 - 包名：`com.actctl.installer`
-- 当前版本：v13.72（versionCode 80）
-- 发布 APK：`ZapDrop-v13.72.apk`（GitHub 发布包 / Releases）
+- 当前版本：v13.73（versionCode 81）
+- 发布 APK：`ZapDrop-v13.73.apk`（GitHub 发布包 / Releases）
 - 最低系统：Android 11（API 30）
 - 目标系统：Android 13（API 33）
 - 实现：纯 Java + Android 原生组件 + 单文件 WebView 界面，无 Gradle 依赖
@@ -21,6 +21,7 @@
 - 安装前安全检测：vivo 系统安全引擎、知微本地规则库、巡甲行为规则引擎、可选云端 SHA256 复核。
 - 安装成功后按开关自动清理所选路径的原始安装包，覆盖升级安装同样生效。
 - 安装记录、设置项均保存在本机。
+- 设置页「获取更新」请求 GitHub Releases 最新发布接口检测版本，发现新版本后可跳转下载 APK。
 
 ## 工作原理
 
@@ -119,16 +120,17 @@ ZapDrop 自身不实现病毒库或杀毒引擎，安全检测能力主要借用
 | `QUERY_ALL_PACKAGES` | 读取应用名称、图标、版本等信息 |
 | `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | 防止后台安装被冻结或中断 |
 | `REORDER_TASKS` | 无法接管时切回原应用任务栈 |
-| `INTERNET` / `ACCESS_NETWORK_STATE` | 更新规则库、可选云端哈希复核、vivo 云端风险库回退 |
+| `INTERNET` / `ACCESS_NETWORK_STATE` | 更新规则库、GitHub 检查更新、可选云端哈希复核、vivo 云端风险库回退 |
 | `moe.shizuku.manager.permission.API_V23` | Shizuku 通道 |
 
 ## 源码结构
 
 ```text
 app/
-├─ ZapDrop-v13.72.apk            # 可直接安装的发布包
+├─ ZapDrop-v13.73.apk            # 可直接安装的发布包
 ├─ AndroidManifest.xml           # 清单、权限、Intent 入口与版本号
 ├─ build_apk.ps1                 # PowerShell 构建脚本
+├─ update.json                   # 更新检测清单（最新版本号与 APK 下载地址）
 ├─ assets/
 │  ├─ app.html                   # 单文件 WebView 界面
 │  ├─ zhiwei_rules.txt           # 知微内置规则
@@ -141,7 +143,7 @@ app/
    ├─ android/app/IActivityController.java
    ├─ androidx/annotation/...
    └─ com/actctl/installer/
-      ├─ LauncherActivity.java      # 主界面与 JS 桥接
+      ├─ LauncherActivity.java      # 主界面、JS 桥接与 GitHub 更新检测
       ├─ InstallActivity.java       # 安装 Intent 入口、暂存与元数据解析
       ├─ InstallService.java        # 安装前台服务、并发调度、进度与结果
       ├─ CtlMain.java / CtlCore.java# 控制器入口、IActivityController 与安装执行
@@ -199,9 +201,9 @@ pwsh -NoProfile -File .\build_apk.ps1 `
 
 - 无账号系统、广告 SDK 或统计埋点。
 - 设置项与安装记录只保存在本机 `SharedPreferences`，卸载后清除。
-- 联网功能仅包括：知微规则库更新、可选云端 SHA256 复核（MalwareBazaar / VirusTotal，需自备 Key）、vivo 云端风险库回退。
+- 联网功能仅包括：知微规则库更新、GitHub Releases 更新检测、可选云端 SHA256 复核（MalwareBazaar / VirusTotal，需自备 Key）、vivo 云端风险库回退。
 - 云端哈希复核只提交 SHA256，不上传 APK 本体。
-- 应用内「获取更新」目前为本地提示占位，未接入在线更新服务。
+- 应用内「获取更新」的更新路径：先读取仓库 `update.json`（`raw.githubusercontent.com` 与 `cdn.jsdelivr.net` 双通道），失败时回退 `https://api.github.com/repos/qi-yv/ZapDrop/releases/latest`；读取最新版本号与 APK 下载地址后与当前版本比较，发现新版本时点击卡片跳转下载 APK，已是最新版本时提示当前版本。
 
 ## 已知限制
 

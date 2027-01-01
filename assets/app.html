@@ -1720,7 +1720,7 @@
                   <span class="card-ico">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.2"/><circle cx="12" cy="7.8" r="1.1" fill="currentColor" stroke="none"/></svg>
                   </span>
-                  <span class="row-main"><b>关于 ZapDrop</b><small data-about-version>正式版 v13.70</small></span>
+                  <span class="row-main"><b>关于 ZapDrop</b><small data-about-version>正式版 v13.73</small></span>
                 </div>
               </div>
             </section>
@@ -3482,18 +3482,26 @@ void main() {
 
     var updateBtn = e.target.closest('[data-action="update"]');
     if (updateBtn) {
+      if (pendingUpdate && pendingUpdate.url && HOST) {
+        hostCall('openUpdateUrl', pendingUpdate.url, pendingUpdate.fallback || '');
+        return;
+      }
       var label = screen.querySelector('[data-update-text]');
       var sub = screen.querySelector('[data-update-sub]');
       if (label && !updateBtn.classList.contains('checking')) {
         updateBtn.classList.add('checking');
         label.textContent = '检查中…';
-        if (sub) sub.textContent = '正在检查软件更新…';
-        if (HOST) hostCall('checkUpdate');
-        setTimeout(function () {
-          updateBtn.classList.remove('checking');
-          label.textContent = '获取更新';
-          if (sub) sub.textContent = '检查软件更新和新功能';
-        }, 900);
+        if (sub) sub.textContent = '正在连接 GitHub Releases 检查更新…';
+        if (HOST) {
+          hostCall('checkUpdate');
+        } else {
+          showToast('检查更新仅在 App 内可用');
+          setTimeout(function () {
+            updateBtn.classList.remove('checking');
+            label.textContent = '获取更新';
+            if (sub) sub.textContent = '检查软件更新和新功能';
+          }, 900);
+        }
       }
       return;
     }
@@ -3552,6 +3560,7 @@ void main() {
      ============================================================ */
   var HOST = window.AndroidHost || null;
   var appRecords = [];
+  var pendingUpdate = null;
   var prefState = { silent: true, overlayResult: true, sideEnabled: true, cloudOn: true, autoCleanApk: true,
     cloudRecheck: true, builtinWhitelist: true, mbAuthKey: '', vtApiKey: '', zhiweiDb: '' };
   var SAFE_TOP = 0, SAFE_BOTTOM = 0;
@@ -3571,6 +3580,7 @@ void main() {
       if (name === 'pickApk') return HOST.pickApk();
       if (name === 'clearRecords') return HOST.clearRecords();
       if (name === 'checkUpdate') return HOST.checkUpdate();
+      if (name === 'openUpdateUrl') return HOST.openUpdateUrl(a, b);
       if (name === 'setBars') return HOST.setBars(a);
       if (name === 'updateZhiweiDb') return HOST.updateZhiweiDb();
       if (name === 'zhiweiNote') return HOST.zhiweiNote();
@@ -3965,6 +3975,28 @@ void main() {
     },
     setActivating: function (on) { try { setActivating(on); } catch (e) { } },
     setZhiweiNote: function (note) { try { var el = document.getElementById('zwDbNote'); if (el) el.textContent = note || ''; prefState.zhiweiDb = note || ''; } catch (e) { } },
+    onUpdateResult: function (r) {
+      try {
+        var updateBtn = screen.querySelector('[data-action="update"]');
+        var label = screen.querySelector('[data-update-text]');
+        var sub = screen.querySelector('[data-update-sub]');
+        if (updateBtn) updateBtn.classList.remove('checking');
+        if (!r) return;
+        if (r.status === 'available') {
+          pendingUpdate = { version: r.version || '', url: r.url || '', fallback: r.fallback || '' };
+          if (label) label.textContent = '发现新版本 v' + (r.version || '');
+          if (sub) sub.textContent = '点击前往下载 APK 更新';
+        } else if (r.status === 'latest') {
+          pendingUpdate = null;
+          if (label) label.textContent = '获取更新';
+          if (sub) sub.textContent = '当前已是最新版本 v' + (r.version || '');
+        } else {
+          pendingUpdate = null;
+          if (label) label.textContent = '获取更新';
+          if (sub) sub.textContent = '检查更新失败，点击重试';
+        }
+      } catch (e) { }
+    },
     back: function () {
       if (stopLayer && stopLayer.classList.contains('open')) { closeStopConfirm(); return true; }
       if (screen.classList.contains('sheet-open')) { closeSheet(); return true; }
