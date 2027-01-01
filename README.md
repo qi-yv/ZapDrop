@@ -6,8 +6,8 @@
 
 - 应用名：ZapDrop
 - 包名：`com.actctl.installer`
-- 当前版本：v13.77（versionCode 85）
-- 发布 APK：`ZapDrop-v13.77.apk`（GitHub 发布包 / Releases）
+- 当前版本：v13.82（versionCode 90）
+- 发布 APK：`ZapDrop-v13.82.apk`（GitHub 发布包 / Releases）
 - 最低系统：Android 11（API 30）
 - 目标系统：Android 13（API 33）
 - 实现：纯 Java + Android 原生组件 + 单文件 WebView 界面，无 Gradle 依赖
@@ -15,13 +15,13 @@
 ## 功能范围
 
 - 接管系统安装请求，由控制器进程执行安装，不再反复跳转系统安装器。
-- 无法接管的应用（如第三方 App 私有 `content://` 更新包）放行给系统安装器时，在原界面之上显示「取消 / 去安装」确认卡，不会被系统安装器窗口覆盖。
+- 无法接管的应用（如第三方 App 私有 `content://` 更新包）直接放行交给系统安装器；在其上方显示旧版同款灵动岛小提示卡，2 秒自动收起，不需要用户确认，也不会被系统安装器窗口覆盖。
 - 支持 `.apk` 单包，以及 `.apks`、`.xapk`、`.apkm`、含 APK 的 `.zip` 合集。
 - 合集按本机 ABI、屏幕密度和功能模块自动挑选 base / split 分包。
 - 支持批量安装，并行安装管道上限 8 路。
 - 安装前安全检测：vivo 系统安全引擎、知微本地规则库、巡甲行为规则引擎、可选云端 SHA256 复核。
 - 安装成功后按开关自动清理所选路径的原始安装包，覆盖升级安装同样生效。
-- 自动读取 `Android/data`：通过 Root / Shizuku 将应用数据目录里的更新安装包镜像给系统文件选择器，不新增页面或界面控件。
+- 自动发现 `Android/data` 更新包：控制器常驻监听当前前台 App 的 `Android/data/<包名>` 目录，发现新写入或被覆盖的 `.apk` / `.apks` / `.xapk` / `.apkm` 后自动走原有确认卡、安全检测、静默安装与清理流程，无需手动选择，也不新增页面或界面控件。
 - 安装记录、设置项均保存在本机。
 - 设置页「获取更新」请求 GitHub Releases 最新发布接口检测版本，发现新版本后可跳转下载 APK。
 
@@ -55,9 +55,9 @@ App 进程与 `actctl` 控制器之间通过应用外部目录下的命令队列
 
 1. `InstallActivity` 接收 `VIEW`、`SEND`、`SEND_MULTIPLE` 等安装 Intent，支持 `file://`、`content://` 和批量分享。
 2. 安装包被暂存到应用目录，同时解析应用名、包名、版本、体积、图标等基础元数据，并按 `包名|versionCode|大小` 去重。
-3. 同一会话内重复打开安装包会追加到现有批量队列，而不是新开确认流程。
+3. 同一会话内重复打开安装包会追加到现有批量队列，而不是新开确认流程。追加采用「显示优先」：先按文件名/大小占位入列并刷新确认卡（120ms 内显现），大包复制、包信息解析与图标加载在后台完成后原地补全该图标；准备期间点「安装」会记住请求，全部准备完成后自动继续。
 4. 用户确认后，会话数据交给前台服务 `InstallService`。服务通知控制器创建 `PackageInstaller` 会话并写入命令文件，同时维护进度、超时与结果状态。
-5. 无法接管的场景（例如只把 `content://` 临时授权给系统安装器的第三方更新）会自动回退：控制器将原应用任务拉回前台并通知 App，由用户选择交给系统安装器处理。
+5. 无法接管的场景（例如只把 `content://` 临时授权给系统安装器的第三方更新）直接放行原始 Intent 给系统安装器：控制器等系统安装器到前台后，用真实 Activity 小窗口在安装器上方显示一张旧版同款灵动岛小提示卡，2 秒后自动缩回消失，不需要用户确认，也不受系统安装器窗口 `HIDE_NON_SYSTEM_OVERLAY_WINDOWS` 压盖影响。提示卡只拉起一次，不在安装器切页时重复 `am start`，避免出现弹窗两次或收起后再次弹出。
 
 ### 3. 安装包合集解析
 
@@ -111,16 +111,17 @@ ZapDrop 自身不实现病毒库或杀毒引擎，安全检测能力主要借用
 - 兼容 DownloadsProvider 的 `msf:` 文档 URI 与部分文件管理器 URI：可通过 `_data`、`/proc/self/fd` 软链、MediaStore Downloads 回查（必要时借用 root / Shizuku 通道查询），仍解析不到时仅对下载目录文档按唯一显示文件名兜底。
 - 仅删除用户所选路径的原始安装包，不删除应用自身暂存目录或其他应用文件；清理失败只记录日志，不影响安装结果。
 - 覆盖升级安装同样在成功后执行清理。
-- `Android/data` 对普通 App 进程不可见、无法直接 `stat`，清理时统一通过 Root / Shizuku shell 通道执行 `rm` 并复核文件状态；若清理的是 `Download/AndroidData` 镜像副本，会同时删除 `Android/data` 里对应的原安装包。
+- `Android/data` 对普通 App 进程不可见、无法直接 `stat`，清理时统一通过 Root / Shizuku shell 通道执行 `rm` 并复核文件状态。
 
-### 8. Android/data 更新包自动桥接
+### 8. Android/data 更新包自动发现（v13.79）
 
-Android 11+ 的系统 DocumentsUI 会屏蔽 `Android/data`，而不少第三方应用会把下载的更新包放在自己的应用数据目录中。ZapDrop 不新增浏览页面或界面控件，而是自动完成桥接：
+不少第三方应用会把下载的更新包放在 `/storage/emulated/0/Android/data/<自己的包名>/` 下，而 Android 14+ 普通 App 进程无权限读取该目录。ZapDrop 不新增浏览页面或界面控件，由 `CtlCore` 的常驻监听线程自动处理：
 
-1. 用户点击原有的「选择安装包」时，后台线程通过 Root / Shizuku 通道执行 shell 脚本，扫描 `/storage/emulated/0/Android/data` 下扩展名为 `.apk`、`.apks`、`.xapk`、`.apkm` 的文件（排除自身目录，最多 120 个，按修改时间倒序）。
-2. 将找到的文件按相对路径镜像复制到系统文件选择器可读的 `/storage/emulated/0/Download/AndroidData/` 下（先写临时文件再原子 `mv`，大小一致的已有文件跳过复制；原文件已消失时同步删除陈旧镜像）。
-3. 同步完成后自动打开系统文件选择器并使用 `DocumentsContract.EXTRA_INITIAL_URI` 定位到该镜像目录；用户选包后继续走原有的确认弹窗、安全检测、静默安装与自动清理流程。
-4. 若本次没有找到安装包，则按原逻辑直接打开系统文件选择器，不改变原有使用方式。
+1. 控制器以 Root 或 Shizuku shell 身份运行；Shizuku 需通过 ADB / 无线调试启动（uid 2000，自带 `ext_data_rw` 附加组），才能读取各应用的 `Android/data` 目录。
+2. 监听线程每秒读取当前前台应用包名，只扫描它自己的 `Android/data/<包名>` 目录（`.apk` / `.apks` / `.xapk` / `.apkm`），首次进入某应用时把已有文件记为基线，避免旧文件打扰。
+3. 之后新出现、或同名但大小/修改时间发生变化的安装包，连续稳定 0.7 秒后由控制器复制到 `ctl/in/<token>.apk`，再通过 `am start` 拉起原有的 `InstallActivity` 确认卡。
+4. 确认卡照常执行安全检测（含原始文件名核对）、静默安装；安装成功后按原路径清理 `Android/data` 中的原包，同名覆盖升级同样生效。
+5. 若原应用的安装 Intent 与自动发现同时命中原包，控制器按原包路径做认领去重，只弹一张确认卡；复制期间源文件仍在变化则放弃本次暂存并稍后重试。
 
 ## 权限说明
 
@@ -139,7 +140,7 @@ Android 11+ 的系统 DocumentsUI 会屏蔽 `Android/data`，而不少第三方�
 
 ```text
 app/
-├─ ZapDrop-v13.75.apk            # 可直接安装的发布包
+├─ ZapDrop-v13.82.apk            # 可直接安装的发布包
 ├─ AndroidManifest.xml           # 清单、权限、Intent 入口与版本号
 ├─ build_apk.ps1                 # PowerShell 构建脚本
 ├─ update.json                   # 更新检测清单（最新版本号与 APK 下载地址）

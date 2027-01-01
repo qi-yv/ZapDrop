@@ -2,11 +2,9 @@ package com.actctl.installer;
 
 import android.app.Activity;
 import android.content.Intent;
-import android.content.pm.ProviderInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
-import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.Handler;
@@ -16,9 +14,8 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
-import android.widget.Button;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -26,18 +23,21 @@ import java.io.File;
 import java.io.FileOutputStream;
 
 /**
- * v13.75：无法接管的安装（例如第三方 App 私有 content:// 更新包）放行给 vivo 系统安装器后，
- * 系统安装器的窗口带 PRIVATE_FLAG_HIDE_NON_SYSTEM_OVERLAY_WINDOWS，会把 ZapDrop 的悬浮窗提示卡压住，
- * 导致用户根本看不清提示。这里不再用悬浮窗，而是放行后在系统安装器上面盖一个真正的 Activity：
- * 全屏深色背景 + 与 ZapDrop 确认卡一致的「取消 / 去安装」卡片。
- * 点「去安装」→ 结束本页，露出下面早已准备好（且已拿到原始 URI 授权）的系统安装器；
- * 点「取消」→ 通知控制器 force-stop 系统安装器并恢复原 App。
+ * v13.80：无法接管 / 读取不了的安装（例如第三方 App 私有 content:// 更新包）直接放行交给 vivo 系统安装器。
+ * 放行后系统安装器窗口带 HIDE_NON_SYSTEM_OVERLAY_WINDOWS，普通悬浮窗会被压住，所以这里用真实 Activity 窗口画一张
+ * 和旧版灵动岛「无法接管安装」提示卡一样的小卡片：贴顶、只有卡片区域大小、2 秒后自动缩回消失，不需要用户确认。
+ * 卡片以外的触摸直接落到下面的系统安装器；点「知道了」可提前收起。
  */
 public class OfferPromptActivity extends Activity {
-    private static final String OFFER_BODY = "无法直接安装，需交给系统安装器";
-    private boolean decided = false;
+    private static final long AUTO_DISMISS_MS = 2000L;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private boolean closing = false;
+    private boolean barHidden = false;
     private String token;
+    private Island.Card card;
     private TextView titleView;
+    private TextView bodyView;
+    private Runnable autoDismiss;
 
     private int dp(float v) {
         return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
@@ -48,18 +48,45 @@ public class OfferPromptActivity extends Activity {
         super.onCreate(b);
         try {
             Window w = getWindow();
-            w.setBackgroundDrawable(new ColorDrawable(Color.parseColor("#0D1318")));
-            w.setStatusBarColor(Color.parseColor("#0D1318"));
-            w.setNavigationBarColor(Color.parseColor("#090B0E"));
-            w.getDecorView().setSystemUiVisibility(0);
+            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            w.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            w.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                    | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                    | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
+            w.setStatusBarColor(Color.TRANSPARENT);
+            w.setNavigationBarColor(Color.TRANSPARENT);
+            // 旧提示卡宽度 = 屏幕宽 - 18dp，贴顶 y=6dp；窗口本身也只有卡片大小，卡片外触摸落到系统安装器
+            int screenW = getResources().getDisplayMetrics().widthPixels;
+            int cardW = screenW - dp(18);
+            WindowManager.LayoutParams lp = w.getAttributes();
+            lp.width = cardW;
+            lp.height = WindowManager.LayoutParams.WRAP_CONTENT;
+            lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+            lp.y = dp(6);
+            lp.dimAmount = 0f;
+            try { lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS; } catch (Throwable t) { }
+            w.setAttributes(lp);
+            w.setLayout(cardW, ViewGroup.LayoutParams.WRAP_CONTENT);
         } catch (Throwable t) { }
+
         Intent it = getIntent();
         token = it != null ? it.getStringExtra("tok") : null;
         String label = it != null ? it.getStringExtra("l") : null;
-        if (label == null || label.trim().length() == 0) label = "该应用";
-        String auth = it != null ? it.getStringExtra("a") : null;
-        setContentView(buildContent(label, auth));
+        if (label == null || label.trim().length() == 0) label = "无法接管安装";
+        String body = it != null ? it.getStringExtra("b") : null;
+        if (body == null || body.trim().length() == 0) body = "无法直接读取，已交给系统安装器";
+        setContentView(buildContent(label, body));
         writeState("active");
+        // 与旧版灵动岛小提示一致：卡片贴顶盖住状态栏区域，期间隐藏状态栏时间/电池图标，收起时恢复
+        try { BarHider.hideAsync(this); barHidden = true; } catch (Throwable t) { }
+        // popIn 580ms，旧版提示卡也是显示后 2 秒自动收起
+        autoDismiss = new Runnable() {
+            public void run() {
+                dismissNow(false);
+            }
+        };
+        ui.postDelayed(autoDismiss, AUTO_DISMISS_MS);
+        Island.popIn(card);
     }
 
     @Override
@@ -71,19 +98,31 @@ public class OfferPromptActivity extends Activity {
             clearState(token);
             token = t;
             writeState("active");
+            closing = false;
+            if (card != null) { card.setAlpha(1f); card.setScaleX(1f); card.setScaleY(1f); }
+            Island.popIn(card);
+            ui.removeCallbacks(autoDismiss);
+            ui.postDelayed(autoDismiss, AUTO_DISMISS_MS);
         }
         String label = it != null ? it.getStringExtra("l") : null;
-        if (label != null && label.trim().length() > 0 && titleView != null) {
-            titleView.setText(label);
-        }
+        if (label != null && label.trim().length() > 0 && titleView != null) titleView.setText(label);
+        String body = it != null ? it.getStringExtra("b") : null;
+        if (body != null && body.trim().length() > 0 && bodyView != null) bodyView.setText(body);
     }
 
     @Override
     protected void onDestroy() {
+        try { ui.removeCallbacks(autoDismiss); } catch (Throwable t) { }
         try {
             if (token != null && token.length() > 0) {
                 writeState("done");
                 new File(CtlUtil.ctlDir(this), "offer_" + token + ".active").delete();
+            }
+        } catch (Throwable t) { }
+        try {
+            if (barHidden) {
+                barHidden = false;
+                BarHider.restoreAsync(getApplicationContext());
             }
         } catch (Throwable t) { }
         super.onDestroy();
@@ -110,178 +149,94 @@ public class OfferPromptActivity extends Activity {
         } catch (Throwable t) { }
     }
 
-    private View buildContent(String label, String auth) {
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{Color.parseColor("#0D1318"), Color.parseColor("#090B0E")});
-        root.setBackground(bg);
-        root.setPadding(dp(10), dp(12), dp(10), dp(12));
-        root.setLayoutParams(new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    /** 与 IslandOverlay.showError 的小提示卡同款结构：标题 + 副标题 + 蓝色「知道了」 */
+    private View buildContent(String label, String body) {
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.TRANSPARENT);
+        root.setClipChildren(false);
+        root.setClipToPadding(false);
 
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable cardBg = new GradientDrawable();
-        cardBg.setColor(Color.parseColor("#15181D"));
-        cardBg.setCornerRadius(dp(26));
-        cardBg.setStroke(dp(1), Color.parseColor("#2B3038"));
-        card.setBackground(cardBg);
-        card.setPadding(dp(16), dp(16), dp(16), dp(14));
-        card.setElevation(dp(8));
+        card = new Island.Card(this);
+        card.setEdgeAccent(Island.ACCENT);
+        card.setClipChildren(false);
+        card.setClipToPadding(false);
+        root.addView(card, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(15), dp(9), dp(15), dp(9));
+        box.setClipChildren(false);
+        box.setClipToPadding(false);
+        card.addView(box, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        titleView = new TextView(this);
+        titleView.setText(label);
+        titleView.setTextColor(Island.INK);
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+        titleView.setTypeface(Typeface.DEFAULT_BOLD);
+        titleView.setSingleLine(true);
+        titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        box.addView(titleView);
+
+        bodyView = new TextView(this);
+        bodyView.setText(body);
+        bodyView.setTextColor(Island.SUB);
+        bodyView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        bodyView.setLineSpacing(dp(1.5f), 1f);
+        bodyView.setSingleLine(true);
+        bodyView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        card.setLayoutParams(cardLp);
+        blp.topMargin = dp(1);
+        box.addView(bodyView, blp);
 
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-
-        FrameLayout iconBox = new FrameLayout(this);
-        GradientDrawable iconBg = new GradientDrawable();
-        iconBg.setColor(Color.parseColor("#232830"));
-        iconBg.setCornerRadius(dp(15));
-        iconBox.setBackground(iconBg);
-        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(54), dp(54));
-        iconBox.setLayoutParams(iconLp);
-
-        ImageView icon = new ImageView(this);
-        icon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        Drawable d = null;
-        try {
-            if (auth != null && auth.length() > 0) {
-                ProviderInfo pi = getPackageManager().resolveContentProvider(auth, 0);
-                if (pi != null && pi.applicationInfo != null) {
-                    d = getPackageManager().getApplicationIcon(pi.applicationInfo);
-                }
+        TextView ok = new TextView(this);
+        ok.setText("知道了");
+        ok.setTextColor(Island.INK);
+        ok.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        ok.setTypeface(Typeface.DEFAULT_BOLD);
+        ok.setGravity(Gravity.CENTER);
+        GradientDrawable g = Ui.round(this, Island.BTN_PRIMARY, 20);
+        ok.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x33FFFFFF), g, null));
+        ok.setClickable(true);
+        ok.setFocusable(true);
+        ok.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                dismissNow(false);
             }
-        } catch (Throwable t) { }
-        if (d == null) {
-            try { d = getPackageManager().getApplicationIcon(getPackageName()); } catch (Throwable t) { }
-        }
-        if (d != null) icon.setImageDrawable(d);
-        FrameLayout.LayoutParams iconInner = new FrameLayout.LayoutParams(dp(46), dp(46), Gravity.CENTER);
-        iconBox.addView(icon, iconInner);
-        header.addView(iconBox);
-
-        LinearLayout texts = new LinearLayout(this);
-        texts.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        textLp.leftMargin = dp(14);
-        texts.setLayoutParams(textLp);
-
-        TextView title = new TextView(this);
-        titleView = title;
-        title.setText(label);
-        title.setTextColor(Color.parseColor("#FFFFFF"));
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setMaxLines(1);
-        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        texts.addView(title);
-
-        TextView sub = new TextView(this);
-        sub.setText(OFFER_BODY);
-        sub.setTextColor(Color.parseColor("#9AA0AA"));
-        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        subLp.topMargin = dp(3);
-        sub.setLayoutParams(subLp);
-        texts.addView(sub);
-
-        header.addView(texts);
-        card.addView(header);
-
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        actLp.topMargin = dp(16);
-        actions.setLayoutParams(actLp);
-
-        Button cancel = makeButton("取消", false);
-        LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(0, dp(52), 1f);
-        cancel.setLayoutParams(cancelLp);
-        cancel.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { doCancel(); }
         });
-
-        Button go = makeButton("去安装", true);
-        LinearLayout.LayoutParams goLp = new LinearLayout.LayoutParams(0, dp(52), 1f);
-        goLp.leftMargin = dp(12);
-        go.setLayoutParams(goLp);
-        go.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { doGoInstall(); }
-        });
-
-        actions.addView(cancel);
-        actions.addView(go);
-        card.addView(actions);
-
-        root.addView(card);
+        LinearLayout.LayoutParams okLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(34));
+        okLp.topMargin = dp(7);
+        box.addView(ok, okLp);
         return root;
     }
 
-    private Button makeButton(String text, boolean primary) {
-        Button b = new Button(this);
-        b.setText(text);
-        b.setTextColor(Color.WHITE);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
-        b.setTypeface(Typeface.DEFAULT_BOLD, primary ? Typeface.BOLD : Typeface.NORMAL);
-        b.setAllCaps(false);
-        b.setGravity(Gravity.CENTER);
-        b.setPadding(0, 0, 0, 0);
-        b.setMinHeight(0);
-        b.setMinWidth(0);
-        b.setStateListAnimator(null);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.parseColor(primary ? "#2E6BFF" : "#2A2D33"));
-        bg.setCornerRadius(dp(26));
-        b.setBackground(bg);
-        return b;
+    private void dismissNow(boolean immediate) {
+        if (closing) return;
+        closing = true;
+        try { ui.removeCallbacks(autoDismiss); } catch (Throwable t) { }
+        if (immediate || card == null || card.getWidth() <= 0) {
+            finishNow();
+            return;
+        }
+        Island.popOut(card, new Runnable() {
+            public void run() { finishNow(); }
+        });
     }
 
-    private void doGoInstall() {
-        if (decided) return;
-        decided = true;
-        finishNoAnim();
-    }
-
-    private void doCancel() {
-        if (decided) return;
-        decided = true;
-        writeCtlCmd("cmd=closeinstaller\n");
-        // 等控制器 100ms 轮询把系统安装器 force-stop 掉再收本页，避免下面安装器闪一下
-        new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
-            public void run() {
-                finishNoAnim();
-            }
-        }, 170L);
+    private void finishNow() {
+        try {
+            finish();
+            overridePendingTransition(0, 0);
+        } catch (Throwable t) { }
     }
 
     @Override
     public void onBackPressed() {
-        doCancel();
-    }
-
-    private void finishNoAnim() {
-        finish();
-        overridePendingTransition(0, 0);
-    }
-
-    private void writeCtlCmd(String content) {
-        try {
-            File dir = new File(CtlUtil.ctlDir(this));
-            dir.mkdirs();
-            String token = Long.toHexString(System.currentTimeMillis())
-                    + Integer.toHexString(new java.util.Random().nextInt(0xffff));
-            File cf = new File(dir, token + ".cmd");
-            FileOutputStream fo = new FileOutputStream(cf);
-            fo.write(content.getBytes("UTF-8"));
-            fo.flush();
-            fo.close();
-            try { android.system.Os.chmod(cf.getAbsolutePath(), 0666); } catch (Throwable t) { }
-        } catch (Throwable t) { }
+        dismissNow(false);
     }
 }

@@ -23,7 +23,11 @@ import java.lang.reflect.Method;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ExecutorService;
@@ -336,14 +340,14 @@ public class CtlCore {
         log((block ? "BLOCK " : "allow ") + sb);
         if (block && isInstallIntent) {
             if (!canTakeOver(it)) {
-                // v13.75：吃不下（私有 content:// 等）→ 必须直接放行原始 intent 给 vivo 系统安装器，
-                // URI 临时授权只在原始 intent 里，先拦再转交会授权丢失；
-                // 放行后立刻在系统安装器上面盖一个真正的 Activity 确认卡（不能用悬浮窗：
-                // vivo 系统安装器窗口带 HIDE_NON_SYSTEM_OVERLAY_WINDOWS，会把非系统悬浮窗全局压住）。
+                // v13.80：吃不下（私有 content:// 等）→ 直接放行原始 intent 给 vivo 系统安装器；
+                // URI 临时授权只在原始 intent 里，先拦再转交会授权丢失。
+                // 放行后等系统安装器到前台，再用真实 Activity 窗口盖一张 2 秒自动收起的小提示卡
+                //（系统安装器会压住非系统悬浮窗，Activity 不会被压住；不再需要确认按钮）。
                 passFlowUntil = System.currentTimeMillis() + 600000L;
                 pendingInterceptIntent = null;
                 final Intent copy = new Intent(it);
-                log("PASS-THROUGH 直接交给系统安装器 + Activity 确认卡 " + sb);
+                log("PASS-THROUGH 直接交给系统安装器 + 2秒小提示 " + sb);
                 Q.add(new Runnable() {
                     public void run() {
                         promptPassThrough(copy);
@@ -728,6 +732,10 @@ public class CtlCore {
     }
 
     static String runAm(String uriStr, String type, int flags, String token, String srcUri, String srcPath) {
+        return runAm(uriStr, type, flags, token, srcUri, srcPath, null);
+    }
+
+    static String runAm(String uriStr, String type, int flags, String token, String srcUri, String srcPath, String srcName) {
         StringBuilder out = new StringBuilder();
         try {
             ArrayList<String> cmd = new ArrayList<String>();
@@ -763,6 +771,11 @@ public class CtlCore {
                 cmd.add("--es");
                 cmd.add("srcPath");
                 cmd.add(srcPath);
+            }
+            if (srcName != null && srcName.length() > 0) {
+                cmd.add("--es");
+                cmd.add("srcName");
+                cmd.add(srcName);
             }
             log("redirect: " + cmd);
             ProcessBuilder pb = new ProcessBuilder(cmd);
@@ -1649,9 +1662,10 @@ public class CtlCore {
                 + Integer.toString(new java.util.Random().nextInt(0xffff), 36);
     }
 
-    /** v13.75：无法接管的安装放行后，等系统安装器成为顶层界面，再把 OfferPromptActivity 盖到它上面。
-     *  用真实 Activity 而不是悬浮窗：系统安装器窗口带 HIDE_NON_SYSTEM_OVERLAY_WINDOWS，悬浮窗会被压住，
-     *  但 Activity 不会被压住；点「去安装」结束本页直接露出下面的系统安装器，点「取消」force-stop 它。 */
+    /** v13.80：无法接管的安装直接放行后，等系统安装器成为顶层界面，再用真实 Activity 窗口盖一张
+     *  旧版同款小提示卡（贴顶、无确认按钮、2 秒自动缩回）。
+     *  用 Activity 而不是悬浮窗：系统安装器窗口带 HIDE_NON_SYSTEM_OVERLAY_WINDOWS，悬浮窗会被压住，
+     *  但 Activity 不会被压住；提示卡自动消失后直接露出系统安装器。 */
     static void promptPassThrough(final Intent orig) {
         String label;
         String auth = null;
@@ -1680,56 +1694,53 @@ public class CtlCore {
             // 给系统安装器一点时间把确认页/检测页画出来，避免我们 Activity 先上、安装器后上把它盖住
             try { Thread.sleep(80); } catch (Throwable t) { }
         }
+        cleanupOldOfferState();
         final String tok = newOfferToken();
         boolean ok = startOfferPromptViaAm(label, auth, tok);
         log("prompt-pass: offer activity am ok=" + ok + " top=" + top + " l=" + label + " tok=" + tok);
-        if (ok) {
-            keepOfferPromptOnTop(label, auth, tok);
-        } else {
-            // 兜底：直接广播旧提示卡（没有悬浮窗权限/启动失败时至少有个提示）
-            runAmNoticeText("无法接管安装", "无法由ZapDrop接管，请直接使用系统安装器继续安装。");
+        // v13.82：只弹一次。旧版 keepOfferPromptOnTop 会在系统安装器切到 PackageInterceptActivity 时
+        // 再次 am start OfferPromptActivity（时间点正好撞上 2 秒自动收起），产生第二次弹窗。
+        if (!ok) {
+            // 兜底前先确认 OfferPromptActivity 是否其实已经拉起（am 输出解析失败时避免双弹：
+            // OfferPromptActivity + NoticeActivity 同时出现）
+            boolean alive = false;
+            for (int i = 0; i < 6; i++) {
+                if (new File(CTL_DIR, "offer_" + tok + ".active").exists()
+                        || new File(CTL_DIR, "offer_" + tok + ".done").exists()) {
+                    alive = true;
+                    break;
+                }
+                String cur = topResumedLine();
+                if (cur != null && cur.contains("OfferPromptActivity")) {
+                    alive = true;
+                    break;
+                }
+                try { Thread.sleep(40); } catch (Throwable t) { break; }
+            }
+            if (alive) {
+                log("prompt-pass: am parse failed but prompt active, skip fallback tok=" + tok);
+            } else {
+                // 兜底：启动确实失败时才走旧提示卡，且只走这一条路
+                runAmNoticeText("无法接管安装", "无法直接读取，已交给系统安装器。");
+            }
         }
     }
 
-    /** 放行后 vivo 系统安装器还会在后台切页（InstallStart → 检测页 → 确认页），
-     *  若它把确认页再次拉到前面，就重新 am start 单例 OfferPromptActivity 把确认卡顶回最上层。 */
-    static void keepOfferPromptOnTop(final String label, final String auth, final String tok) {
-        Thread th = new Thread(new Runnable() {
-            public void run() {
-                long started = System.currentTimeMillis();
-                long deadline = started + 15000;
-                int reasserts = 0;
-                while (System.currentTimeMillis() < deadline && !shuttingDown) {
-                    try { Thread.sleep(220); } catch (Throwable t) { break; }
-                    try {
-                        File active = new File(CTL_DIR, "offer_" + tok + ".active");
-                        File done = new File(CTL_DIR, "offer_" + tok + ".done");
-                        if (done.exists()) break;
-                        if (!active.exists()) {
-                            if (System.currentTimeMillis() - started > 1800) break;
-                            continue;
-                        }
-                        String line = topResumedLine();
-                        if (line != null && line.contains("OfferPromptActivity")) continue;
-                        if (line != null && line.contains("packageinstaller")) {
-                            boolean ok = startOfferPromptViaAm(label, auth, tok);
-                            reasserts++;
-                            log("prompt-pass: reassert prompt ok=" + ok + " #" + reasserts
-                                    + " top=" + line.trim());
-                        }
-                    } catch (Throwable t) { }
+    /** 清理旧的提示卡状态文件（v13.82：提示卡只弹一次，不再由后台线程回收状态） */
+    static void cleanupOldOfferState() {
+        try {
+            File dir = new File(CTL_DIR);
+            File[] fs = dir.listFiles();
+            if (fs == null) return;
+            long cutoff = System.currentTimeMillis() - 60000L;
+            for (File f : fs) {
+                String n = f.getName();
+                if (n.startsWith("offer_") && (n.endsWith(".active") || n.endsWith(".done"))
+                        && f.lastModified() < cutoff) {
+                    f.delete();
                 }
-                try {
-                    File done = new File(CTL_DIR, "offer_" + tok + ".done");
-                    if (done.exists()) {
-                        done.delete();
-                        new File(CTL_DIR, "offer_" + tok + ".active").delete();
-                    }
-                } catch (Throwable t) { }
             }
-        });
-        th.setDaemon(true);
-        th.start();
+        } catch (Throwable t) { }
     }
 
     static boolean startOfferPromptViaAm(String label, String auth, String tok) {
@@ -1929,6 +1940,10 @@ public class CtlCore {
                 File dst = new File(in, token + ".apk");
                 String p = guessPath(d);
                 log("guessPath(" + d + ") -> " + p);
+                if (isAutoWatchSourcePath(p) && !claimAdPath(p)) {
+                    log("dedup: autodata watcher already handling " + p + ", skip duplicate intent");
+                    return;
+                }
                 boolean staged = false;
                 long t0 = System.currentTimeMillis();
                 if (p != null) {
@@ -1959,6 +1974,10 @@ public class CtlCore {
                 }
             } else if ("file".equals(scheme)) {
                 File src = new File(d.getPath() == null ? "" : d.getPath());
+                if (isAutoWatchSourcePath(src.getAbsolutePath()) && !claimAdPath(src.getAbsolutePath())) {
+                    log("dedup: autodata watcher already handling " + src.getAbsolutePath() + ", skip duplicate intent");
+                    return;
+                }
                 File dst = new File(in, token + ".apk");
                 String uriStr;
                 String srcPath = null;
@@ -2613,6 +2632,220 @@ public class CtlCore {
         }
     }
 
+    // ---------------- v13.79：自动发现 Android/data 里应用下载的更新安装包 ----------------
+    // 很多 App 把更新包下到 /storage/emulated/0/Android/data/<自己的包名>/files|Downloads|...，
+    // Android 14+ 普通 App 进程无权限读，但 root / Shizuku shell（带 ext_data_rw 组）控制器可读。
+    // 这里由控制器常驻线程盯住「当前前台 App」自己的 Android/data 目录：
+    //  - 首次进入某 App 时把已有安装包记为基线（不打扰）；
+    //  - 之后新出现 / 被同名覆盖（大小或 mtime 变化）的安装包稳定 0.7s 后，复制到 ctl/in 并走原有确认卡流程（安全检测/静默安装/清理全复用）；
+    //  - 不新增页面、不新增控件、不需要用户手动选包。
+    static final String ANDROID_DATA_DIR = "/storage/emulated/0/Android/data";
+    static final Object adLock = new Object();
+    static final HashMap<String, String> adSeen = new HashMap<String, String>();
+    static final HashMap<String, String> adPending = new HashMap<String, String>();
+    static final HashMap<String, Long> adPendingAt = new HashMap<String, Long>();
+    static final HashSet<String> adBaselinedPkgs = new HashSet<String>();
+    /** 已被自动发现或原安装流程接手的 Android/data 原包路径 → 认领时间，避免同一文件弹两张确认卡 */
+    static final HashMap<String, Long> adClaims = new HashMap<String, Long>();
+    static volatile boolean adWatchLoggedNoPerm = false;
+
+    static boolean isAutoWatchSourcePath(String path) {
+        if (path == null) return false;
+        return (path.startsWith(ANDROID_DATA_DIR + "/") || path.startsWith("/sdcard/Android/data/"))
+                && !path.contains("/Android/data/" + APP_PKG + "/");
+    }
+
+    /** 认领一个 Android/data 原包路径；15 秒内只允许一个流程（自动发现 / 原安装 Intent）接手 */
+    static boolean claimAdPath(String path) {
+        if (!isAutoWatchSourcePath(path)) return true;
+        synchronized (adLock) {
+            long now = System.currentTimeMillis();
+            Long t = adClaims.get(path);
+            if (t != null && now - t < 15000L) return false;
+            adClaims.put(path, now);
+            if (adClaims.size() > 64) {
+                Iterator<Map.Entry<String, Long>> it = adClaims.entrySet().iterator();
+                while (it.hasNext()) {
+                    Map.Entry<String, Long> en = it.next();
+                    if (now - en.getValue() > 15000L) it.remove();
+                }
+            }
+            return true;
+        }
+    }
+
+    static void releaseAdPath(String path) {
+        if (path == null) return;
+        synchronized (adLock) { adClaims.remove(path); }
+    }
+
+    static boolean isWatchedPackageFile(File f) {
+        if (f == null) return false;
+        String n = f.getName();
+        if (n == null || n.length() == 0 || n.startsWith(".")) return false;
+        String l = n.toLowerCase(java.util.Locale.US);
+        if (l.endsWith(".tmp") || l.endsWith(".part") || l.endsWith(".downloading") || l.endsWith(".crdownload")) return false;
+        if (!(l.endsWith(".apk") || l.endsWith(".apks") || l.endsWith(".xapk") || l.endsWith(".apkm"))) return false;
+        try { return f.isFile() && f.length() > 0 && f.canRead(); } catch (Throwable t) { return false; }
+    }
+
+    static void scanAndroidDataDir(File dir, int depth, List<File> out, long deadline, int[] visited) {
+        if (dir == null || depth > 7 || System.currentTimeMillis() > deadline || visited[0] > 6000) return;
+        File[] fs;
+        try { fs = dir.listFiles(); } catch (Throwable t) { fs = null; }
+        if (fs == null) return;
+        for (File f : fs) {
+            if (f == null || System.currentTimeMillis() > deadline || visited[0] > 6000) break;
+            visited[0]++;
+            String n = f.getName();
+            if (n == null || n.startsWith(".")) continue;
+            try {
+                if (f.isDirectory()) scanAndroidDataDir(f, depth + 1, out, deadline, visited);
+                else if (isWatchedPackageFile(f)) out.add(f);
+            } catch (Throwable t) { }
+        }
+    }
+
+    static String topPackageForWatch() {
+        try {
+            String line = execCmdFast(900, "/system/bin/sh", "-c",
+                    "dumpsys activity activities 2>/dev/null | grep -m1 topResumedActivity");
+            if (line == null) return null;
+            int p = line.indexOf("ActivityRecord{");
+            String s = p >= 0 ? line.substring(p) : line;
+            String[] parts = s.split("\\s+");
+            for (String part : parts) {
+                int slash = part.indexOf('/');
+                if (slash <= 0) continue;
+                String pkg = part.substring(0, slash);
+                if (pkg.matches("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+")) return pkg;
+            }
+        } catch (Throwable t) { }
+        return null;
+    }
+
+    /** 自动发现的新安装包：复制到 ctl/in，带原始路径，拉起原有 InstallActivity 确认卡 */
+    static void autoInstallFromData(File src) {
+        String orig = src.getAbsolutePath();
+        try {
+            if (!claimAdPath(orig)) {
+                log("autodata skip: already handled recently " + orig);
+                return;
+            }
+            File in = new File(IN_DIR);
+            if (!in.exists()) in.mkdirs();
+            String token = mkToken();
+            File dst = new File(in, token + ".apk");
+            long t0 = System.currentTimeMillis();
+            long srcLen = src.length();
+            boolean ok = copyFileTo(src.getAbsolutePath(), dst);
+            log("autodata stage " + src.getAbsolutePath() + " -> " + ok + " (" + dst.length() + "B, " + (System.currentTimeMillis() - t0) + "ms)");
+            if (!ok || dst.length() != srcLen || src.length() != srcLen) {
+                // 复制失败或源文件在复制期间又被追加/替换：丢掉本次暂存，下一轮重新判定
+                try { dst.delete(); } catch (Throwable t) { }
+                synchronized (adLock) {
+                    adSeen.remove(orig);
+                    adPending.remove(orig);
+                    adPendingAt.remove(orig);
+                }
+                releaseAdPath(orig);
+                log("autodata stage unstable/failed, retry later " + orig);
+                return;
+            }
+            File out = dst;
+            if (PackageBundles.isBundleFile(dst)) {
+                File bdst = new File(in, token + PackageBundles.BUNDLE_EXT);
+                if (dst.renameTo(bdst)) out = bdst;
+            }
+            openPerms(out);
+            String uriStr = Uri.fromFile(out).toString();
+            log("autodata trigger " + orig + " -> " + out.getAbsolutePath());
+            // srcPath 带原始 Android/data 路径：安装成功后自动清理原包（含同名覆盖更新）；
+            // srcName 带原始文件名，给安全检测「恶意落地文件名」核对与确认卡去重使用
+            runAm(uriStr, "application/vnd.android.package-archive", 0, token, null, orig, src.getName());
+        } catch (Throwable t) {
+            releaseAdPath(orig);
+            log("autodata autoInstall err " + t);
+        }
+    }
+
+    static void androidDataWatchTick() {
+        if (shuttingDown) return;
+        String pkg = topPackageForWatch();
+        if (pkg == null || APP_PKG.equals(pkg) || isInstallerPkg(pkg)) return;
+        File pkgDir = new File(ANDROID_DATA_DIR, pkg);
+        if (!pkgDir.isDirectory()) return;
+        List<File> files = new ArrayList<File>();
+        scanAndroidDataDir(pkgDir, 0, files, System.currentTimeMillis() + 700L, new int[]{0});
+        if (files.isEmpty() && !adWatchLoggedNoPerm) {
+            String[] probe = null;
+            try { probe = new File(ANDROID_DATA_DIR).list(); } catch (Throwable t) { }
+            if (probe == null || probe.length == 0) {
+                adWatchLoggedNoPerm = true;
+                log("autodata: cannot list Android/data with uid=" + android.os.Process.myUid()
+                        + " (need root or Shizuku shell started by adb/wireless debugging with ext_data_rw)");
+            }
+        }
+        long now = System.currentTimeMillis();
+        String prefix = pkgDir.getAbsolutePath() + "/";
+        synchronized (adLock) {
+            boolean first = !adBaselinedPkgs.contains(pkg);
+            if (first) adBaselinedPkgs.add(pkg);
+            HashSet<String> current = new HashSet<String>();
+            for (File f : files) current.add(f.getAbsolutePath());
+            Iterator<Map.Entry<String, String>> it = adSeen.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<String, String> en = it.next();
+                if (en.getKey().startsWith(prefix) && !current.contains(en.getKey())) it.remove();
+            }
+            Iterator<String> pit = adPending.keySet().iterator();
+            while (pit.hasNext()) {
+                String k = pit.next();
+                if (k.startsWith(prefix) && !current.contains(k)) { pit.remove(); adPendingAt.remove(k); }
+            }
+            for (File f : files) {
+                String path = f.getAbsolutePath();
+                String stamp = f.length() + ":" + f.lastModified();
+                if (first) { adSeen.put(path, stamp); continue; }
+                String old = adSeen.get(path);
+                if (stamp.equals(old)) { adPending.remove(path); adPendingAt.remove(path); continue; }
+                String pend = adPending.get(path);
+                if (!stamp.equals(pend)) {
+                    adPending.put(path, stamp);
+                    adPendingAt.put(path, now);
+                } else {
+                    Long since = adPendingAt.get(path);
+                    if (since != null && now - since >= 700L) {
+                        adSeen.put(path, stamp);
+                        adPending.remove(path);
+                        adPendingAt.remove(path);
+                        final File target = f;
+                        log("autodata found new package " + path + " (" + stamp + ") in foreground " + pkg);
+                        Q.add(new Runnable() {
+                            public void run() {
+                                autoInstallFromData(target);
+                            }
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    static void startAndroidDataWatcher() {
+        Thread t = new Thread(new Runnable() {
+            public void run() {
+                try { Thread.sleep(2500L); } catch (Throwable t) { return; }
+                while (!shuttingDown) {
+                    try { androidDataWatchTick(); } catch (Throwable t) { log("autodata watch err " + t); }
+                    try { Thread.sleep(1000L); } catch (Throwable t) { return; }
+                }
+            }
+        });
+        t.setDaemon(true);
+        t.start();
+    }
+
     static void startCmdWatcher() {
         Thread t = new Thread(new Runnable() {
             public void run() {
@@ -2731,6 +2964,7 @@ public class CtlCore {
             log("write ctl_ver err " + t);
         }
         startCmdWatcher();
+        startAndroidDataWatcher();
 
         IBinder b = (IBinder) Class.forName("android.os.ServiceManager")
                 .getMethod("getService", String.class).invoke(null, "activity");

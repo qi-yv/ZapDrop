@@ -265,6 +265,11 @@ public class InstallActivity extends Activity {
         // v13.76：从 Android/data 选择的安装包，按文件逐个带上原始路径和显示名
         ArrayList<String> srcPaths = it != null ? it.getStringArrayListExtra("srcPaths") : null;
         ArrayList<String> srcNames = it != null ? it.getStringArrayListExtra("srcNames") : null;
+        String srcName = it != null ? it.getStringExtra("srcName") : null;
+        if (srcNames == null && srcName != null && srcName.length() > 0) {
+            srcNames = new ArrayList<String>();
+            srcNames.add(srcName);
+        }
         prepare(uris, ixc, myGen, srcUri, srcPath, srcNames, srcPaths);
     }
 
@@ -333,6 +338,74 @@ public class InstallActivity extends Activity {
                          final String srcUriExtra, final String srcPathExtra,
                          final List<String> srcNamesExtra, final List<String> srcPathsExtra) {
         final boolean fAppend = appendMode;
+        final int totalPre = uris.size();
+        final String[] preTokens = new String[totalPre];
+        final String[] preNames = new String[totalPre];
+        final String[] preSrcKeys = new String[totalPre];
+        final boolean[] preDup = new boolean[totalPre];
+        boolean reserveOk = false;
+        if (fAppend) {
+            File preInDir = null;
+            try { preInDir = new File(CtlUtil.inDir(this)); } catch (Throwable t) { }
+            ArrayList<String> rtok = new ArrayList<String>();
+            ArrayList<String> rname = new ArrayList<String>();
+            ArrayList<String> rsrc = new ArrayList<String>();
+            int dupCnt = 0;
+            for (int i = 0; i < totalPre; i++) {
+                Uri u = uris.get(i);
+                String tok = (i == 0 && ixc != null && ixc.length() > 0) ? ixc : CtlUtil.mkToken();
+                if (u != null && "file".equals(u.getScheme()) && u.getPath() != null) {
+                    File ua = new File(u.getPath()).getAbsoluteFile();
+                    if (ua.getParentFile() != null && preInDir != null
+                            && ua.getParentFile().getAbsolutePath().equals(preInDir.getAbsolutePath())) {
+                        tok = stripExt(ua.getName());
+                    }
+                }
+                preTokens[i] = tok;
+                String nm = (srcNamesExtra != null && i < srcNamesExtra.size()) ? srcNamesExtra.get(i) : null;
+                if (nm == null || nm.isEmpty()) {
+                    try { nm = queryApkDisplayName(u); } catch (Throwable t) { nm = null; }
+                }
+                if (nm == null || nm.isEmpty()) nm = "安装包_" + (i + 1);
+                preNames[i] = nm;
+                long sh = -1;
+                try { sh = queryUriSize(u); } catch (Throwable t) { }
+                String sk = sh >= 0 ? (nm + "|" + sh) : null;
+                preSrcKeys[i] = sk;
+                if (sk != null && InstallService.confirmHasDupKey(sk)) {
+                    preDup[i] = true;
+                    dupCnt++;
+                    continue;
+                }
+                rtok.add(tok);
+                rname.add(nm);
+                rsrc.add(sk);
+            }
+            if (totalPre > 0 && dupCnt >= totalPre) {
+                IslandOverlay.shake();
+                finishNoAnim();
+                return;
+            }
+            if (!rtok.isEmpty()) {
+                int res = InstallService.confirmAppendReserve(rtok, rname, rsrc);
+                if (res > 0) {
+                    reserveOk = true;
+                    final ArrayList<String> revealTokens = new ArrayList<String>(rtok);
+                    ui.postDelayed(new Runnable() {
+                        public void run() {
+                            if (myGen == gen) InstallService.confirmAppendReveal(revealTokens);
+                        }
+                    }, 120L);
+                } else if (res == 0) {
+                    IslandOverlay.shake();
+                    finishNoAnim();
+                    return;
+                } else {
+                    appendMode = false;
+                }
+            }
+        }
+        final boolean fAppendReserve = reserveOk;
         new Thread(new Runnable() {
             public void run() {
                 final File inDir = new File(CtlUtil.inDir(InstallActivity.this));
@@ -346,7 +419,8 @@ public class InstallActivity extends Activity {
                 // v13.22：多包准备并行化（最多 4 路）：复制暂存、查文件名/大小、解析包名/图标/版本同时进行
                 final String[] tokens = new String[total];
                 for (int i = 0; i < total; i++) {
-                    tokens[i] = (i == 0 && ixc != null && ixc.length() > 0) ? ixc : CtlUtil.mkToken();
+                    tokens[i] = (fAppendReserve && preTokens[i] != null) ? preTokens[i]
+                            : ((i == 0 && ixc != null && ixc.length() > 0) ? ixc : CtlUtil.mkToken());
                 }
                 final Item[] stagedArr = new Item[total];
                 final String[] errs = new String[total];
@@ -368,33 +442,40 @@ public class InstallActivity extends Activity {
                         public void run() {
                             String name = "安装包_" + (idx + 1);
                             final List<File> made = new ArrayList<File>();
+                            String token = fAppendReserve ? preTokens[idx] : tokens[idx];
+                            boolean completed = false;
                             try {
+                                if (fAppendReserve && preDup[idx]) return;
                                 Uri uri = uris.get(idx);
-                                String extraName = (srcNamesExtra != null && idx < srcNamesExtra.size())
-                                        ? srcNamesExtra.get(idx) : null;
-                                if (extraName != null && !extraName.isEmpty()) {
-                                    name = extraName;
+                                if (fAppendReserve && preNames[idx] != null && !preNames[idx].isEmpty()) {
+                                    name = preNames[idx];
                                 } else {
-                                    String qn = queryApkDisplayName(uri);
-                                    if (qn != null && !qn.isEmpty()) name = qn;
+                                    String extraName = (srcNamesExtra != null && idx < srcNamesExtra.size())
+                                            ? srcNamesExtra.get(idx) : null;
+                                    if (extraName != null && !extraName.isEmpty()) {
+                                        name = extraName;
+                                    } else {
+                                        String qn = queryApkDisplayName(uri);
+                                        if (qn != null && !qn.isEmpty()) name = qn;
+                                    }
                                 }
-                                long sizeHint = queryUriSize(uri);
-                                String srcKey = sizeHint >= 0 ? (name + "|" + sizeHint) : null;
+                                long sizeHint = fAppendReserve ? -1 : queryUriSize(uri);
+                                String srcKey = fAppendReserve ? preSrcKeys[idx]
+                                        : (sizeHint >= 0 ? (name + "|" + sizeHint) : null);
                                 // 预检：已在确认列表里的同一个安装包（文件名+大小）→ 不复制不解析
-                                if (fAppend && srcKey != null && InstallService.confirmHasDupKey(srcKey)) {
+                                if (!fAppendReserve && fAppend && srcKey != null && InstallService.confirmHasDupKey(srcKey)) {
                                     dupSkipped.incrementAndGet();
                                     return;
                                 }
                                 File file = null;
                                 File bundleFile = null;
-                                String token = null;
                                 // 控制器转交过来的：控制器已把安装包搬到 in/<token>.apk 或 in/<token>.bundle，直接复用
                                 if ("file".equals(uri.getScheme()) && uri.getPath() != null) {
                                     File ua = new File(uri.getPath()).getAbsoluteFile();
                                     if (ua.isFile() && ua.getParentFile() != null
                                             && ua.getParentFile().getAbsolutePath().equals(inDir.getAbsolutePath())) {
                                         String fn = ua.getName();
-                                        token = stripExt(fn);
+                                        if (!fAppendReserve) token = stripExt(fn);
                                         if (fn.toLowerCase(Locale.US).endsWith(PackageBundles.BUNDLE_EXT)
                                                 || PackageBundles.isBundleFile(ua)) {
                                             bundleFile = new File(inDir, token + PackageBundles.BUNDLE_EXT);
@@ -413,7 +494,6 @@ public class InstallActivity extends Activity {
                                     }
                                 }
                                 if (file == null) {
-                                    token = tokens[idx];
                                     File tmp = new File(inDir, token + ".tmp");
                                     long copied = 0;
                                     InputStream is = null;
@@ -487,7 +567,7 @@ public class InstallActivity extends Activity {
                                         try { ApkCleanup.rememberPath(file, ep); } catch (Throwable t) { }
                                     }
                                 }
-                                localMine.addAll(made);
+                                if (!fAppendReserve) localMine.addAll(made);
                                 Item it = new Item();
                                 it.displayName = name;
                                 it.file = file;
@@ -497,13 +577,38 @@ public class InstallActivity extends Activity {
                                 fillMeta(it, pm);
                                 it.dupKey = (it.packageName == null || it.packageName.isEmpty() ? it.appLabel : it.packageName)
                                         + "|" + it.versionCode + "|" + it.size;
-                                stagedArr[idx] = it;
+                                if (fAppendReserve) {
+                                    // v13.81：占位项已在确认卡里，这里原地补全图标/应用名/元数据
+                                    IslandOverlay.ConfirmItem ci = toConfirm(it);
+                                    String finalName = it.appLabel == null ? it.displayName : it.appLabel;
+                                    String finalMeta = (it.packageName == null ? "" : it.packageName) + "\t" + formatVersion(it);
+                                    boolean kept = InstallService.confirmFinalizeAppend(token,
+                                            it.file.getAbsolutePath(), finalName, finalMeta, ci, it.file, srcKey);
+                                    if (kept) {
+                                        completed = true;
+                                    } else {
+                                        for (File f : made) {
+                                            ApkCleanup.forget(f);
+                                            try { f.delete(); } catch (Throwable t) { }
+                                        }
+                                    }
+                                } else {
+                                    stagedArr[idx] = it;
+                                }
                             } catch (Throwable e) {
                                 for (File f : made) {
+                                    ApkCleanup.forget(f);
                                     try { f.delete(); } catch (Throwable t) { }
                                 }
                                 errs[idx] = "读取「" + name + "」失败：" + (e.getMessage() == null ? e.toString() : e.getMessage());
                             } finally {
+                                if (fAppendReserve && !completed && !preDup[idx]) {
+                                    InstallService.confirmRemovePlaceholder(token);
+                                    for (File f : made) {
+                                        ApkCleanup.forget(f);
+                                        try { f.delete(); } catch (Throwable t) { }
+                                    }
+                                }
                                 latch.countDown();
                             }
                         }
@@ -522,8 +627,23 @@ public class InstallActivity extends Activity {
                 }
                 if (!finished && firstErr == null) firstErr = "读取安装包超时";
                 if (firstErr != null) {
+                    if (fAppendReserve) {
+                        for (int i = 0; i < total; i++) {
+                            if (!preDup[i] && preTokens[i] != null) InstallService.confirmRemovePlaceholder(preTokens[i]);
+                        }
+                    }
                     for (File f : localMine) { ApkCleanup.forget(f); try { f.delete(); } catch (Throwable t) { } }
                     postShowError("无法读取安装包", firstErr);
+                    return;
+                }
+                if (fAppendReserve) {
+                    // v13.81：追加占位已完成落地，收起本次透明 Activity 即可（确认卡由服务刷新图标）
+                    for (File f : localMine) { ApkCleanup.forget(f); try { f.delete(); } catch (Throwable t) { } }
+                    ui.post(new Runnable() {
+                        public void run() {
+                            if (myGen == gen) finishNoAnim();
+                        }
+                    });
                     return;
                 }
                 List<Item> staged = new ArrayList<Item>();

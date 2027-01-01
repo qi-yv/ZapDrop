@@ -728,7 +728,7 @@ public class LauncherActivity extends Activity {
             String v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
             if (v != null && v.length() > 0) return v;
         } catch (Throwable t) { }
-        return "13.77";
+        return "13.82";
     }
 
     static class UpdateInfo {
@@ -962,9 +962,6 @@ public class LauncherActivity extends Activity {
         new Thread(new Runnable() {
             public void run() {
                 final CtlUtil.Status s = CtlUtil.probe(LauncherActivity.this);
-                if (s.kindActive()) {
-                    AndroidDataBridge.syncIfStale(LauncherActivity.this, 15000L);
-                }
                 final boolean ov = overlayGranted();
                 final boolean nf = notifGranted();
                 final JSONObject st = buildState(s, ov, nf);
@@ -1317,35 +1314,16 @@ public class LauncherActivity extends Activity {
     }
 
     void pickApkInternal() {
-        // v13.77：点「选择安装包」时自动用 Root / Shizuku 把 Android/data 里的更新包镜像到
-        // Download/AndroidData（系统文件选择器可见），无需新增页面或控件；
-        // 同步完成后直接打开系统选择器并定位到该目录，用户像平时一样选包即可。
-        AndroidDataBridge.sync(this, new AndroidDataBridge.Callback() {
-            public void onDone(final AndroidDataBridge.SyncResult r) {
-                final boolean startInData = r != null && r.ok && r.total > 0;
-                ui.post(new Runnable() {
-                    public void run() {
-                        if (isFinishing()) return;
-                        openApkPicker(startInData);
-                    }
-                });
-            }
-        });
+        // 手动选择安装包仍走系统文件选择器；Android/data 里的更新包由控制器后台自动发现并弹原有确认卡
+        openApkPicker();
     }
 
-    private void openApkPicker(boolean startInData) {
+    private void openApkPicker() {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("*/*");
-        // 不再用 EXTRA_MIME_TYPES 只筛 apk/octet-stream，否则 APKS / XAPK / APKM / zip 选不到
+        // 不用 EXTRA_MIME_TYPES 只筛 apk/octet-stream，否则 APKS / XAPK / APKM / zip 选不到
         i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-        if (startInData && Build.VERSION.SDK_INT >= 26) {
-            try {
-                Uri dir = DocumentsContract.buildDocumentUri(
-                        "com.android.externalstorage.documents", "primary:Download/AndroidData");
-                i.putExtra(DocumentsContract.EXTRA_INITIAL_URI, dir);
-            } catch (Throwable ignored) { }
-        }
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try {
             startActivityForResult(i, REQ_PICK);

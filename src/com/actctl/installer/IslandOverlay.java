@@ -54,6 +54,8 @@ final class IslandOverlay {
         /** v13.12：安全检测结果（未开启时为 null） */
         String cloudText;
         int cloudLevel;
+        /** v13.81：追加应用时先占位显示、后台复制解析中（显示优先） */
+        boolean pending;
     }
 
     private static final Handler ui = new Handler(Looper.getMainLooper());
@@ -645,7 +647,8 @@ final class IslandOverlay {
         cancelHold();
         afterHide = null;
         state = "confirm";
-        boolean hasCloud = item != null && item.cloudText != null && item.cloudText.length() > 0;
+        boolean pending = item != null && item.pending;
+        boolean hasCloud = item != null && !pending && item.cloudText != null && item.cloudText.length() > 0;
         boolean risky = hasCloud && isRiskLevel(item.cloudLevel);
         // v13.19：风险弹窗不再描红边框，软件名保持正常白色；只保留风险提示文字标红
         int accent = Island.ACCENT;
@@ -685,7 +688,10 @@ final class IslandOverlay {
         slp.topMargin = dp(3);
         String subText = "你确定要安装吗？";
         int subColor = Island.SUB;
-        if (hasCloud) {
+        if (pending) {
+            subText = "正在准备安装包…";
+            subColor = Island.SUB;
+        } else if (hasCloud) {
             subText = item.cloudText;
             subColor = cloudColor(item.cloudLevel);
         }
@@ -847,7 +853,7 @@ final class IslandOverlay {
     private static void addBatchCloudLine(LinearLayout box, List<ConfirmItem> items) {
         int bad = 0, warn = 0, safe = 0, other = 0;
         for (ConfirmItem it : items) {
-            if (it == null || it.cloudText == null || it.cloudText.length() == 0) continue;
+            if (it == null || it.pending || it.cloudText == null || it.cloudText.length() == 0) continue;
             if (it.cloudLevel == CloudScan.LEVEL_BAD) bad++;
             else if (it.cloudLevel == CloudScan.LEVEL_WARN) warn++;
             else if (it.cloudLevel == CloudScan.LEVEL_SAFE) safe++;
@@ -892,7 +898,7 @@ final class IslandOverlay {
         state = "confirm";
         boolean anyRisk = false, anyBad = false, anyCloud = false;
         for (ConfirmItem it : items) {
-            if (it == null || it.cloudText == null || it.cloudText.length() == 0) continue;
+            if (it == null || it.pending || it.cloudText == null || it.cloudText.length() == 0) continue;
             anyCloud = true;
             if (isRiskLevel(it.cloudLevel)) {
                 anyRisk = true;

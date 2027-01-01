@@ -204,7 +204,7 @@ final class ApkCleanup {
                             CtlUtil.sh("rm -f -- " + q, 5000);
                             // v13.77：Android/data 对 App 进程不可 stat，必须用 shell 通道确认是否真的删掉，
                             // 否则 !orig.exists() 恒为 true，会误判成 already-gone 而不删原包
-                            boolean gone = dataPath ? !AndroidDataBridge.shellExists(path) : !orig.exists();
+                            boolean gone = dataPath ? !shellExists(path) : !orig.exists();
                             if (gone) { done = true; how = "shell"; }
                         } catch (Throwable t) { }
                     }
@@ -213,21 +213,31 @@ final class ApkCleanup {
                         try {
                             String q = shellQuote(path);
                             CtlUtil.sh("rm -rf -- " + q, 5000);
-                            boolean gone = dataPath ? !AndroidDataBridge.shellExists(path) : !orig.exists();
+                            boolean gone = dataPath ? !shellExists(path) : !orig.exists();
                             if (gone) { done = true; how = "shell-rf"; }
                         } catch (Throwable t) { }
                     }
                 }
             }
         }
-        // v13.77：如果清理的是自动镜像到 Download/AndroidData 的副本，同时清理 Android/data 里的原包
-        try {
-            String mirrorCheck = path != null ? path : prePath;
-            if (mirrorCheck != null) AndroidDataBridge.cleanupMirrorSource(ctx, mirrorCheck);
-        } catch (Throwable t) { }
         IslandOverlay.note(ctx, "cleanup original " + done + " (" + how + ") " + src
                 + (path == null ? "" : " -> " + path));
         return done;
+    }
+
+    /** 通过 Root / Shizuku 通道确认文件是否存在（App 进程无法 stat Android/data） */
+    private static boolean shellExists(String path) {
+        try {
+            String q = "'" + (path == null ? "" : path.replace("'", "'\\''")) + "'";
+            String out = CtlUtil.sh("[ -e " + q + " ] && echo Y || echo N", 5000L);
+            if (out == null) return true;
+            out = out.trim();
+            if (out.endsWith("Y")) return true;
+            if (out.endsWith("N")) return false;
+            return true;
+        } catch (Throwable t) {
+            return true;
+        }
     }
 
     private static boolean isAndroidDataPath(String path) {

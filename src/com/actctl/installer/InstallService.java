@@ -137,6 +137,13 @@ public class InstallService extends Service {
     private static ArrayList<String> cMetas = new ArrayList<String>();
     private static ArrayList<File> cFiles = new ArrayList<File>();
     private static ArrayList<IslandOverlay.ConfirmItem> cItems = new ArrayList<IslandOverlay.ConfirmItem>();
+    /** v13.81：显示优先——已先占位显示、后台仍在复制解析的 token 集合 */
+    private static final java.util.HashSet<String> cPending = new java.util.HashSet<String>();
+    /** v13.81：占位项尚未完成时用户就点了安装 → 等全部准备完自动开始 */
+    private static volatile boolean pendingInstallRequested = false;
+    /** v13.81：占位已先入列表但还没刷新到确认卡（界面延迟显现，避免小包闪现） */
+    private static volatile boolean reserveShown = true;
+    private static volatile boolean refreshPosted = false;
     /** v13.15：点「安装」后安全检测阶段；scanDone=已扫描并停在风险确认卡（再点安装不再重复检测） */
     private static volatile boolean scanning = false;
     private static volatile boolean scanDone = false;
@@ -155,7 +162,14 @@ public class InstallService extends Service {
         cMetas.clear();
         cFiles.clear();
         cItems.clear();
+        cPending.clear();
         pendingAppendCount = 0;
+        pendingInstallRequested = false;
+        reserveShown = true;
+    }
+
+    private static boolean hasPendingLocked() {
+        return !cPending.isEmpty();
     }
 
     /** 当前是否有「待确认」会话（确认弹窗显示中） */
@@ -208,9 +222,225 @@ public class InstallService extends Service {
         if (added > 0) {
             svc.scanDone = false;
             svc.pendingAppendCount = added;
+            reserveShown = true;
             if (!scanning) svc.showSessionConfirmCard();
         }
         return added;
+    }
+
+    // =====================================================================
+    // v13.81：追加确认项「显示优先」
+    //   InstallActivity 选完 APK 先在主线程占位入列（立即让确认卡能列出名称），
+    //   大包复制/解析/图标放后台；完成后原地补全该占位项并刷新图标，不再等全部干完才弹卡。
+    // =====================================================================
+    private static String placeholderLabel(String name) {
+        String s = name == null ? "" : name.trim();
+        int slash = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+        if (slash >= 0) s = s.substring(slash + 1);
+        s = s.replaceAll("(?i)\\.(apks|xapk|apkm|apk|zip)$", "").trim();
+        if (s.length() == 0) s = "安装包";
+        return s;
+    }
+
+    private static void collapseArraysLocked(int idx) {
+        if (idx >= 0 && idx < cPaths.size()) cPaths.remove(idx);
+        if (idx >= 0 && idx < cNames.size()) cNames.remove(idx);
+        if (idx >= 0 && idx < cTokens.size()) cTokens.remove(idx);
+        if (idx >= 0 && idx < cMetas.size()) cMetas.remove(idx);
+        if (idx >= 0 && idx < cItems.size()) cItems.remove(idx);
+        if (idx >= 0 && idx < cFiles.size()) cFiles.remove(idx);
+    }
+
+    /** 主线程调用：占位入列，先不刷新确认卡（由 120ms 延迟显现或首个解析完成触发，小文件不闪） */
+    static int confirmAppendReserve(ArrayList<String> tokens, ArrayList<String> names, ArrayList<String> srcKeys) {
+        InstallService svc = instance;
+        if (svc == null || !confirmPhase || tokens == null || tokens.isEmpty()) return -1;
+        int added = 0;
+        synchronized (cLock) {
+            if (!confirmPhase) return -1;
+            for (int i = 0; i < tokens.size(); i++) {
+                String token = i < tokens.size() ? tokens.get(i) : null;
+                if (token == null || token.length() == 0) continue;
+                String srcKey = srcKeys != null && i < srcKeys.size() ? srcKeys.get(i) : null;
+                boolean dup = cTokens.contains(token);
+                if (!dup && srcKey != null) {
+                    for (IslandOverlay.ConfirmItem x : cItems) {
+                        if (x != null && srcKey.equals(x.srcKey)) { dup = true; break; }
+                    }
+                }
+                if (dup) continue;
+                String raw = names != null && i < names.size() ? names.get(i) : null;
+                String label = placeholderLabel(raw);
+                IslandOverlay.ConfirmItem ci = new IslandOverlay.ConfirmItem();
+                ci.label = label;
+                ci.srcKey = srcKey;
+                ci.pending = true;
+                ci.key = "pending:" + token;
+                cPaths.add(null);
+                cNames.add(label);
+                cTokens.add(token);
+                cMetas.add("");
+                cItems.add(ci);
+                cFiles.add(null);
+                cPending.add(token);
+                added++;
+            }
+            if (added > 0) {
+                pendingAppendCount += added;
+                reserveShown = false;
+            }
+        }
+        if (added > 0) svc.scanDone = false;
+        return added;
+    }
+
+    /** 主线程延迟调用：把已占位但还没显示出来的项刷新到确认卡（若已先完成刷新则跳过） */
+    static void confirmAppendReveal(ArrayList<String> tokens) {
+        InstallService svc = instance;
+        if (svc == null || !confirmPhase || scanning || reserveShown) return;
+        boolean any = false;
+        synchronized (cLock) {
+            for (String t : tokens) {
+                if (t != null && cPending.contains(t)) { any = true; break; }
+            }
+        }
+        if (any) svc.showSessionConfirmCard();
+    }
+
+    /** 后台线程调用：把某个占位项补全成真实解析结果；返回 true 表示已接收入列（文件所有权归 cFiles），false 时调用方自行清理文件 */
+    static boolean confirmFinalizeAppend(String token, String path, String name, String meta,
+                                         IslandOverlay.ConfirmItem ci, File file, String srcKey) {
+        InstallService svc = instance;
+        if (svc == null || token == null) return false;
+        boolean ok = false;
+        boolean removedDup = false;
+        synchronized (cLock) {
+            if (!confirmPhase || !cPending.contains(token)) return false;
+            int idx = cTokens.indexOf(token);
+            if (idx < 0) { cPending.remove(token); return false; }
+            if (ci == null) ci = new IslandOverlay.ConfirmItem();
+            if (ci.srcKey == null) ci.srcKey = srcKey;
+            if (ci.label == null || ci.label.length() == 0) ci.label = placeholderLabel(name);
+            if (ci.key == null) ci.key = ci.label + "|0|0";
+            boolean dup = false;
+            for (int j = 0; j < cItems.size(); j++) {
+                if (j == idx) continue;
+                IslandOverlay.ConfirmItem x = cItems.get(j);
+                if (x == null) continue;
+                if (ci.key.equals(x.key)) { dup = true; break; }
+                if (ci.srcKey != null && ci.srcKey.equals(x.srcKey)) { dup = true; break; }
+            }
+            if (dup) {
+                cPending.remove(token);
+                collapseArraysLocked(idx);
+                removedDup = true;
+            } else {
+                ci.pending = false;
+                ci.cloudText = null;
+                ci.cloudLevel = 0;
+                if (idx < cPaths.size()) cPaths.set(idx, path);
+                if (idx < cNames.size()) cNames.set(idx, name);
+                if (idx < cMetas.size()) cMetas.set(idx, meta);
+                cItems.set(idx, ci);
+                if (idx < cFiles.size()) cFiles.set(idx, file);
+                cPending.remove(token);
+                ok = true;
+            }
+            if (ok) {
+                scanDone = false;
+                reserveShown = false; // 允许随后 refresh 把整张卡刷新出来
+            }
+        }
+        if (removedDup) {
+            svc.postRefreshConfirm();
+        } else if (ok) {
+            svc.postRefreshConfirm();
+        }
+        return ok;
+    }
+
+    /** 后台准备失败：把还没完成的占位项摘掉 */
+    static void confirmRemovePlaceholder(String token) {
+        InstallService svc = instance;
+        if (svc == null || token == null) return;
+        boolean changed = false;
+        synchronized (cLock) {
+            if (!confirmPhase || !cPending.contains(token)) return;
+            int idx = cTokens.indexOf(token);
+            cPending.remove(token);
+            if (idx >= 0) { collapseArraysLocked(idx); changed = true; }
+        }
+        if (changed) svc.postRefreshConfirm();
+    }
+
+    private void postRefreshConfirm() {
+        if (refreshPosted) return;
+        refreshPosted = true;
+        ui.post(new Runnable() {
+            public void run() {
+                refreshPosted = false;
+                if (instance != InstallService.this || !confirmPhase) return;
+                if (scanning) return;
+                if (!cItems.isEmpty()) showSessionConfirmCard();
+                maybeRunPendingInstall();
+            }
+        });
+    }
+
+    private void maybeRunPendingInstall() {
+        if (!pendingInstallRequested || instance != this || !confirmPhase || running || scanning) return;
+        boolean pending;
+        synchronized (cLock) { pending = hasPendingLocked(); }
+        if (pending) return;
+        pendingInstallRequested = false;
+        requestInstallFromConfirm();
+    }
+
+    /** 用户点「安装」：若还有占位项在准备，先记住请求并提示，等准备完自动继续 */
+    private void requestInstallFromConfirm() {
+        if (!confirmPhase || running || scanning) return;
+        boolean pending;
+        synchronized (cLock) { pending = hasPendingLocked(); }
+        if (pending) {
+            pendingInstallRequested = true;
+            Toast.makeText(InstallService.this, "安装包正在准备，完成后自动开始安装", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        // v13.15：用户点「安装」后才开始安全检测；检测失败/异常直接放行安装
+        if (!scanDone && CloudScan.enabled(InstallService.this)) {
+            boolean needScan = false;
+            synchronized (cLock) {
+                for (IslandOverlay.ConfirmItem ci : cItems) {
+                    if (ci != null && !ci.pending && !hasCloudText(ci)) { needScan = true; break; }
+                }
+            }
+            if (needScan) {
+                startCloudVerify();
+                return;
+            }
+        }
+        confirmPhase = false;
+        scanning = false;
+        scanDone = false;
+        ArrayList<String> p, n, t, m;
+        ArrayList<Integer> r = new ArrayList<Integer>();
+        synchronized (cLock) {
+            p = new ArrayList<String>(cPaths);
+            n = new ArrayList<String>(cNames);
+            t = new ArrayList<String>(cTokens);
+            m = new ArrayList<String>(cMetas);
+            // v13.65：记录本次确认安装的每一项风险级别（用于安装记录卡片的简洁风险标记）
+            for (IslandOverlay.ConfirmItem ci : cItems) {
+                int lv = 0;
+                if (ci != null && hasCloudText(ci)
+                        && (ci.cloudLevel == CloudScan.LEVEL_WARN || ci.cloudLevel == CloudScan.LEVEL_BAD)) {
+                    lv = ci.cloudLevel;
+                }
+                r.add(lv);
+            }
+            clearSessionLocked();
+        }
+        beginInstallWork(p, n, t, m, r);
     }
 
     /**
@@ -276,6 +506,7 @@ public class InstallService extends Service {
         List<IslandOverlay.ConfirmItem> snapshot;
         int appended = pendingAppendCount;
         pendingAppendCount = 0;
+        reserveShown = true;
         synchronized (cLock) {
             if (cItems.isEmpty()) return false;
             snapshot = new ArrayList<IslandOverlay.ConfirmItem>(cItems);
@@ -297,41 +528,7 @@ public class InstallService extends Service {
         final Runnable onInstall = new Runnable() {
             public void run() {
                 if (!confirmPhase || running || scanning) return;
-                // v13.15：用户点「安装」后才开始安全检测；检测失败/异常直接放行安装
-                if (!scanDone && CloudScan.enabled(InstallService.this)) {
-                    boolean needScan = false;
-                    synchronized (cLock) {
-                        for (IslandOverlay.ConfirmItem ci : cItems) {
-                            if (ci != null && !hasCloudText(ci)) { needScan = true; break; }
-                        }
-                    }
-                    if (needScan) {
-                        startCloudVerify();
-                        return;
-                    }
-                }
-                confirmPhase = false;
-                scanning = false;
-                scanDone = false;
-                ArrayList<String> p, n, t, m;
-                ArrayList<Integer> r = new ArrayList<Integer>();
-                synchronized (cLock) {
-                    p = new ArrayList<String>(cPaths);
-                    n = new ArrayList<String>(cNames);
-                    t = new ArrayList<String>(cTokens);
-                    m = new ArrayList<String>(cMetas);
-                    // v13.65：记录本次确认安装的每一项风险级别（用于安装记录卡片的简洁风险标记）
-                    for (IslandOverlay.ConfirmItem ci : cItems) {
-                        int lv = 0;
-                        if (ci != null && hasCloudText(ci)
-                                && (ci.cloudLevel == CloudScan.LEVEL_WARN || ci.cloudLevel == CloudScan.LEVEL_BAD)) {
-                            lv = ci.cloudLevel;
-                        }
-                        r.add(lv);
-                    }
-                    clearSessionLocked();
-                }
-                beginInstallWork(p, n, t, m, r);
+                requestInstallFromConfirm();
             }
         };
         if (snapshot.size() == 1) {
@@ -354,7 +551,7 @@ public class InstallService extends Service {
         synchronized (cLock) {
             for (int i = 0; i < cItems.size(); i++) {
                 IslandOverlay.ConfirmItem it = cItems.get(i);
-                if (it == null || hasCloudText(it)) continue;
+                if (it == null || it.pending || hasCloudText(it)) continue;
                 idxs.add(i);
                 files.add(i < cFiles.size() ? cFiles.get(i) : null);
                 String nm = it.label;
@@ -363,7 +560,14 @@ public class InstallService extends Service {
             }
         }
         if (idxs.isEmpty()) {
-            finalizeCloudVerify();
+            boolean pendingNow;
+            synchronized (cLock) { pendingNow = hasPendingLocked(); }
+            if (pendingNow) {
+                scanning = false;
+                postRefreshConfirm();
+            } else {
+                finalizeCloudVerify();
+            }
             return;
         }
         // v13.17：无网络也先走 scanBatch，让本地病毒库离线比对；
@@ -408,10 +612,19 @@ public class InstallService extends Service {
                         if (myGen != scanGen || !confirmPhase) return;
                         scanning = false;
                         boolean more = false;
+                        boolean pendingNow;
                         synchronized (cLock) {
-                            for (IslandOverlay.ConfirmItem ci : cItems) {
-                                if (ci != null && !hasCloudText(ci)) { more = true; break; }
+                            pendingNow = hasPendingLocked();
+                            if (!pendingNow) {
+                                for (IslandOverlay.ConfirmItem ci : cItems) {
+                                    if (ci != null && !ci.pending && !hasCloudText(ci)) { more = true; break; }
+                                }
                             }
+                        }
+                        if (pendingNow) {
+                            // v13.81：检测期间又追加了仍在准备的包，先回确认卡等它完成
+                            postRefreshConfirm();
+                            return;
                         }
                         if (more) startCloudVerify();
                         else finalizeCloudVerify();

@@ -1,6 +1,8 @@
 {
-  "version": "13.77",
-  "url": "https://cdn.jsdelivr.net/gh/qi-yv/ZapDrop@v13.77/ZapDrop-v13.77.apk",
-  "fallback_url": "https://raw.githubusercontent.com/qi-yv/ZapDrop/main/ZapDrop-v13.77.apk",
-  "page": "https://github.com/qi-yv/ZapDrop/releases/tag/v13.77"
+  "version": "13.82",
+  "versionCode": 90,
+  "url": "https://cdn.jsdelivr.net/gh/qi-yv/ZapDrop@v13.82/ZapDrop-v13.82.apk",
+  "fallback_url": "https://raw.githubusercontent.com/qi-yv/ZapDrop/main/ZapDrop-v13.82.apk",
+  "page": "https://github.com/qi-yv/ZapDrop/releases/tag/v13.82",
+  "notes": "无法读取/接管的安装直接放行交给系统安装器；系统安装器上方显示旧版同款小提示卡，2 秒自动收起、无需确认；修复系统安装器切页时提示卡被重复拉起导致弹窗两次的问题。"
 }

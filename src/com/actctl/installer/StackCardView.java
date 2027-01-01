@@ -224,6 +224,7 @@ final class StackCardView extends View {
         totalApps = n;
         single = n == 1;
         boolean anyRisk = false, anyBad = false, anyCloud = false;
+        boolean singlePending = false;
         String singleCloudText = null;
         int singleCloudLevel = 0;
         for (int i = 0; i < n; i++) {
@@ -232,7 +233,9 @@ final class StackCardView extends View {
             labels.add(it == null || it.label == null ? "应用" : it.label);
             int lvl = it == null ? 0 : it.cloudLevel;
             levels.add(lvl);
-            boolean hasCloud = it != null && it.cloudText != null && it.cloudText.length() > 0;
+            boolean pending = it != null && it.pending;
+            if (pending && i == 0) singlePending = true;
+            boolean hasCloud = !pending && it != null && it.cloudText != null && it.cloudText.length() > 0;
             if (hasCloud) {
                 anyCloud = true;
                 if (lvl == CloudScan.LEVEL_BAD || lvl == CloudScan.LEVEL_WARN) {
@@ -247,7 +250,7 @@ final class StackCardView extends View {
         }
         if (single) {
             title = labels.get(0);
-            subtitle = "你确定要安装吗？";
+            subtitle = singlePending ? "正在准备安装包…" : "你确定要安装吗？";
             if (singleCloudText != null && singleCloudText.length() > 0) {
                 subtitle = singleCloudText;
                 if (singleCloudLevel == CloudScan.LEVEL_BAD) subtitleColor = Island.ERR;
