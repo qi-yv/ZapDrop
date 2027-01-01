@@ -61,7 +61,7 @@ public class LauncherActivity extends Activity {
     // 设置页「获取更新」检查路径：优先读仓库 update.json（raw / jsDelivr 双通道），不可用时回退 GitHub Releases API
     static final String[] UPDATE_MANIFEST_URLS = {
             "https://raw.githubusercontent.com/qi-yv/ZapDrop/main/update.json",
-            "https://cdn.jsdelivr.net/gh/qi-yv/ZapDrop@main/update.json"
+            "https://cdn.jsdelivr.net/gh/qi-yv/ZapDrop@latest/update.json"
     };
     static final String UPDATE_API_URL = "https://api.github.com/repos/qi-yv/ZapDrop/releases/latest";
     static final String UPDATE_FALLBACK_URL = "https://github.com/qi-yv/ZapDrop/releases/latest";
@@ -727,7 +727,7 @@ public class LauncherActivity extends Activity {
             String v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
             if (v != null && v.length() > 0) return v;
         } catch (Throwable t) { }
-        return "13.73";
+        return "13.74";
     }
 
     static class UpdateInfo {
@@ -859,7 +859,8 @@ public class LauncherActivity extends Activity {
 
     static String safeUpdateUrl(String raw) {
         String u = raw == null ? "" : raw.trim();
-        if (u.startsWith("https://github.com/qi-yv/ZapDrop/")
+        if (u.equals("https://github.com/qi-yv/ZapDrop")
+                || u.startsWith("https://github.com/qi-yv/ZapDrop/")
                 || u.startsWith("https://api.github.com/repos/qi-yv/ZapDrop/")
                 || u.startsWith("https://raw.githubusercontent.com/qi-yv/ZapDrop/")
                 || u.startsWith("https://cdn.jsdelivr.net/gh/qi-yv/ZapDrop@")) {

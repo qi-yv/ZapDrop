@@ -1716,12 +1716,13 @@
                   <span class="row-main"><b data-update-text>获取更新</b><small data-update-sub>检查软件更新和新功能</small></span>
                   <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m9 5 7 7-7 7"/></svg>
                 </button>
-                <div class="entry-card static-card">
+                <button class="entry-card" data-action="about" type="button">
                   <span class="card-ico">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.2"/><circle cx="12" cy="7.8" r="1.1" fill="currentColor" stroke="none"/></svg>
                   </span>
-                  <span class="row-main"><b>关于 ZapDrop</b><small data-about-version>正式版 v13.73</small></span>
-                </div>
+                  <span class="row-main"><b>关于 ZapDrop</b><small data-about-version>正式版 v13.74</small></span>
+                  <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m9 5 7 7-7 7"/></svg>
+                </button>
               </div>
             </section>
 
@@ -3479,6 +3480,12 @@ void main() {
     }
     var pickBtn = e.target.closest('[data-action="pick"]');
     if (pickBtn) { if (HOST) hostCall('pickApk'); return; }
+
+    var aboutBtn = e.target.closest('[data-action="about"]');
+    if (aboutBtn) {
+      if (HOST) hostCall('openUpdateUrl', 'https://github.com/qi-yv/ZapDrop', '');
+      return;
+    }
 
     var updateBtn = e.target.closest('[data-action="update"]');
     if (updateBtn) {
