@@ -149,6 +149,18 @@ final class ApkCleanup {
         ContentResolver cr = ctx.getContentResolver();
         boolean done = false;
         String how = "";
+        String prePath = null;
+        try {
+            if ("file".equals(uri.getScheme())) {
+                prePath = uri.getPath();
+            } else {
+                String doc = extractDocumentId(uri);
+                if (doc != null && doc.startsWith("primary:")) {
+                    String rel = doc.substring("primary:".length());
+                    if (rel.length() > 0) prePath = "/storage/emulated/0/" + rel;
+                }
+            }
+        } catch (Throwable t) { }
         try {
             int n = cr.delete(uri, null, null);
             if (n > 0) { done = true; how = "resolver:" + n; }
@@ -176,33 +188,51 @@ final class ApkCleanup {
             }
             if (isSafeToDelete(path, staged)) {
                 File orig = new File(path);
-                if (!orig.exists()) {
+                boolean dataPath = isAndroidDataPath(path);
+                if (!dataPath && !orig.exists()) {
                     done = true; how = "already-gone";
                 } else {
-                    try {
-                        if (orig.delete()) { done = true; how = "file"; }
-                    } catch (Throwable t) { }
-                    if (!done) {
+                    // 共享存储普通路径：App 进程可直接删就先删
+                    if (!dataPath) {
                         try {
-                            String q = "'" + path.replace("'", "'\\''") + "'";
-                            CtlUtil.sh("rm -f -- " + q, 5000);
-                            if (!orig.exists()) { done = true; how = "shell"; }
+                            if (orig.delete()) { done = true; how = "file"; }
                         } catch (Throwable t) { }
                     }
-                    if (!done && orig.exists()) {
+                    if (!done) {
+                        try {
+                            String q = shellQuote(path);
+                            CtlUtil.sh("rm -f -- " + q, 5000);
+                            // v13.77：Android/data 对 App 进程不可 stat，必须用 shell 通道确认是否真的删掉，
+                            // 否则 !orig.exists() 恒为 true，会误判成 already-gone 而不删原包
+                            boolean gone = dataPath ? !AndroidDataBridge.shellExists(path) : !orig.exists();
+                            if (gone) { done = true; how = "shell"; }
+                        } catch (Throwable t) { }
+                    }
+                    if (!done) {
                         // 某些文件管理器把文件放在子目录，root 通道仍失败时再用 -rf 删单文件
                         try {
-                            String q = "'" + path.replace("'", "'\\''") + "'";
+                            String q = shellQuote(path);
                             CtlUtil.sh("rm -rf -- " + q, 5000);
-                            if (!orig.exists()) { done = true; how = "shell-rf"; }
+                            boolean gone = dataPath ? !AndroidDataBridge.shellExists(path) : !orig.exists();
+                            if (gone) { done = true; how = "shell-rf"; }
                         } catch (Throwable t) { }
                     }
                 }
             }
         }
+        // v13.77：如果清理的是自动镜像到 Download/AndroidData 的副本，同时清理 Android/data 里的原包
+        try {
+            String mirrorCheck = path != null ? path : prePath;
+            if (mirrorCheck != null) AndroidDataBridge.cleanupMirrorSource(ctx, mirrorCheck);
+        } catch (Throwable t) { }
         IslandOverlay.note(ctx, "cleanup original " + done + " (" + how + ") " + src
                 + (path == null ? "" : " -> " + path));
         return done;
+    }
+
+    private static boolean isAndroidDataPath(String path) {
+        return path != null && (path.startsWith("/storage/emulated/0/Android/data/")
+                || path.startsWith("/sdcard/Android/data/"));
     }
 
     /** 只允许删除共享存储里的文件，且不能碰我们自己的暂存目录 */

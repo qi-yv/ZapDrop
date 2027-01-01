@@ -262,7 +262,10 @@ public class InstallActivity extends Activity {
         // v13.66：控制器转存的包会带上原始安装包来源，用于安装成功后清理原路径
         String srcUri = it != null ? it.getStringExtra("srcUri") : null;
         String srcPath = it != null ? it.getStringExtra("srcPath") : null;
-        prepare(uris, ixc, myGen, srcUri, srcPath);
+        // v13.76：从 Android/data 选择的安装包，按文件逐个带上原始路径和显示名
+        ArrayList<String> srcPaths = it != null ? it.getStringArrayListExtra("srcPaths") : null;
+        ArrayList<String> srcNames = it != null ? it.getStringArrayListExtra("srcNames") : null;
+        prepare(uris, ixc, myGen, srcUri, srcPath, srcNames, srcPaths);
     }
 
     /** uri 的大小提示（文件大小，拿不到返回 -1）：用来在复制前预检重复点击的同一个 APK */
@@ -327,7 +330,8 @@ public class InstallActivity extends Activity {
     }
 
     private void prepare(final List<Uri> uris, final String ixc, final int myGen,
-                         final String srcUriExtra, final String srcPathExtra) {
+                         final String srcUriExtra, final String srcPathExtra,
+                         final List<String> srcNamesExtra, final List<String> srcPathsExtra) {
         final boolean fAppend = appendMode;
         new Thread(new Runnable() {
             public void run() {
@@ -366,8 +370,14 @@ public class InstallActivity extends Activity {
                             final List<File> made = new ArrayList<File>();
                             try {
                                 Uri uri = uris.get(idx);
-                                String qn = queryApkDisplayName(uri);
-                                if (qn != null && !qn.isEmpty()) name = qn;
+                                String extraName = (srcNamesExtra != null && idx < srcNamesExtra.size())
+                                        ? srcNamesExtra.get(idx) : null;
+                                if (extraName != null && !extraName.isEmpty()) {
+                                    name = extraName;
+                                } else {
+                                    String qn = queryApkDisplayName(uri);
+                                    if (qn != null && !qn.isEmpty()) name = qn;
+                                }
                                 long sizeHint = queryUriSize(uri);
                                 String srcKey = sizeHint >= 0 ? (name + "|" + sizeHint) : null;
                                 // 预检：已在确认列表里的同一个安装包（文件名+大小）→ 不复制不解析
@@ -470,6 +480,12 @@ public class InstallActivity extends Activity {
                                 }
                                 if (srcPathExtra != null && srcPathExtra.length() > 0) {
                                     try { ApkCleanup.rememberPath(file, srcPathExtra); } catch (Throwable t) { }
+                                }
+                                if (srcPathsExtra != null && idx < srcPathsExtra.size()) {
+                                    String ep = srcPathsExtra.get(idx);
+                                    if (ep != null && ep.length() > 0) {
+                                        try { ApkCleanup.rememberPath(file, ep); } catch (Throwable t) { }
+                                    }
                                 }
                                 localMine.addAll(made);
                                 Item it = new Item();

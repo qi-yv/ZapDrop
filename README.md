@@ -6,8 +6,8 @@
 
 - 应用名：ZapDrop
 - 包名：`com.actctl.installer`
-- 当前版本：v13.75（versionCode 83）
-- 发布 APK：`ZapDrop-v13.75.apk`（GitHub 发布包 / Releases）
+- 当前版本：v13.77（versionCode 85）
+- 发布 APK：`ZapDrop-v13.77.apk`（GitHub 发布包 / Releases）
 - 最低系统：Android 11（API 30）
 - 目标系统：Android 13（API 33）
 - 实现：纯 Java + Android 原生组件 + 单文件 WebView 界面，无 Gradle 依赖
@@ -21,6 +21,7 @@
 - 支持批量安装，并行安装管道上限 8 路。
 - 安装前安全检测：vivo 系统安全引擎、知微本地规则库、巡甲行为规则引擎、可选云端 SHA256 复核。
 - 安装成功后按开关自动清理所选路径的原始安装包，覆盖升级安装同样生效。
+- 自动读取 `Android/data`：通过 Root / Shizuku 将应用数据目录里的更新安装包镜像给系统文件选择器，不新增页面或界面控件。
 - 安装记录、设置项均保存在本机。
 - 设置页「获取更新」请求 GitHub Releases 最新发布接口检测版本，发现新版本后可跳转下载 APK。
 
@@ -110,6 +111,16 @@ ZapDrop 自身不实现病毒库或杀毒引擎，安全检测能力主要借用
 - 兼容 DownloadsProvider 的 `msf:` 文档 URI 与部分文件管理器 URI：可通过 `_data`、`/proc/self/fd` 软链、MediaStore Downloads 回查（必要时借用 root / Shizuku 通道查询），仍解析不到时仅对下载目录文档按唯一显示文件名兜底。
 - 仅删除用户所选路径的原始安装包，不删除应用自身暂存目录或其他应用文件；清理失败只记录日志，不影响安装结果。
 - 覆盖升级安装同样在成功后执行清理。
+- `Android/data` 对普通 App 进程不可见、无法直接 `stat`，清理时统一通过 Root / Shizuku shell 通道执行 `rm` 并复核文件状态；若清理的是 `Download/AndroidData` 镜像副本，会同时删除 `Android/data` 里对应的原安装包。
+
+### 8. Android/data 更新包自动桥接
+
+Android 11+ 的系统 DocumentsUI 会屏蔽 `Android/data`，而不少第三方应用会把下载的更新包放在自己的应用数据目录中。ZapDrop 不新增浏览页面或界面控件，而是自动完成桥接：
+
+1. 用户点击原有的「选择安装包」时，后台线程通过 Root / Shizuku 通道执行 shell 脚本，扫描 `/storage/emulated/0/Android/data` 下扩展名为 `.apk`、`.apks`、`.xapk`、`.apkm` 的文件（排除自身目录，最多 120 个，按修改时间倒序）。
+2. 将找到的文件按相对路径镜像复制到系统文件选择器可读的 `/storage/emulated/0/Download/AndroidData/` 下（先写临时文件再原子 `mv`，大小一致的已有文件跳过复制；原文件已消失时同步删除陈旧镜像）。
+3. 同步完成后自动打开系统文件选择器并使用 `DocumentsContract.EXTRA_INITIAL_URI` 定位到该镜像目录；用户选包后继续走原有的确认弹窗、安全检测、静默安装与自动清理流程。
+4. 若本次没有找到安装包，则按原逻辑直接打开系统文件选择器，不改变原有使用方式。
 
 ## 权限说明
 
