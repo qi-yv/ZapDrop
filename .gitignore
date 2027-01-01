@@ -1,0 +1,11 @@
+# Build outputs
+/cls/
+/dex/
+/gen/
+/*.apk
+/*.apk.idsig
+/*.jar
+/*.zip
+
+# Local signing key
+/dbg.keystore

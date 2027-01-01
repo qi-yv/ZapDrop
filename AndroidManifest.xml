@@ -1,0 +1,190 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.actctl.installer"
+    android:versionCode="80"
+    android:versionName="13.72">
+
+    <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="33" />
+
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- v12.15：接管失败点「去安装」时把系统安装器任务调到前台 -->
+    <uses-permission android:name="android.permission.REORDER_TASKS" />
+    <!-- v13.17：vivo 系统安全引擎 + 内置开源 Hypatia 离线病毒库（MD5/SHA-1/SHA-256），不依赖第三方在线服务 -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- v12.31：安装完成后「打开」刚装好的应用，需要能看到带桌面入口的包（Android 11+ 包可见性） -->
+    <queries>
+        <!-- v13.16：绑定 vivo 系统安全引擎 VirusScanService（360/QVS + AVL + Avast + VivoCloudEngine） -->
+        <package android:name="com.iqoo.secure" />
+        <!-- v12.31：安装完成后「打开」需要识别桌面入口 -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
+    <application
+        android:label="ZapDrop"
+        android:icon="@drawable/ic_launcher"
+        android:allowBackup="false"
+        android:supportsRtl="true">
+
+        <meta-data
+            android:name="moe.shizuku.client.V3_SUPPORT"
+            android:value="true" />
+
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="com.actctl.installer.shizuku"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
+        <activity
+            android:name=".LauncherActivity"
+            android:exported="true"
+            android:excludeFromRecents="false"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
+            android:theme="@style/AppTheme">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- 安装确认弹窗：透明 Activity + 58% 遮罩 + 居中卡片（仿 AEGIS InstallActivity）
+             taskAffinity 独立成 .popup 任务：弹窗浮在「发起安装的那个 App」上，关掉后回到原 App，
+             不会再切回ZapDrop主界面（之前的 singleTask 共用默认 affinity 会把主界面任务整个提到前台） -->
+        <activity
+            android:name=".InstallActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.actctl.installer.popup"
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="file" />
+                <data android:scheme="content" />
+                <data android:mimeType="application/vnd.android.package-archive" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="file" />
+                <data android:scheme="content" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/vnd.android.package-archive" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/vnd.android.package-archive" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+            <!-- APKS / XAPK / APKM / APK 合集 zip -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="file" />
+                <data android:scheme="content" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/x-apks" />
+                <data android:mimeType="application/vnd.android.bundle" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/x-apks" />
+                <data android:mimeType="application/vnd.android.bundle" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
+                <data android:mimeType="application/x-apks" />
+                <data android:mimeType="application/vnd.android.bundle" />
+            </intent-filter>
+        </activity>
+
+        <!-- v12.15 已弃用（截图窗帘方案）：不再注册 HandoffActivity，原位置由顶部灵动岛悬浮卡替代 -->
+
+        <!-- 结果卡片兜底弹窗（没有悬浮窗权限时用） -->
+        <activity
+            android:name=".ResultActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- 静默安装前台服务（进度通知 + 结果浮层） -->
+        <service
+            android:name=".InstallService"
+            android:exported="false" />
+
+        <!-- v13.57：控制器 root am start 唤醒进程并挂提示卡（透明 Activity，独立任务，不露出主页） -->
+        <activity
+            android:name=".NoticeActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.actctl.installer.notice"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:screenOrientation="portrait" />
+
+        <!-- v13.52：无法接管安装提示服务（控制器 am start-service 拉起，直接显示浮窗，2 秒自动收起） -->
+        <service
+            android:name=".NoticeService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.actctl.installer.action.NOTICE" />
+            </intent-filter>
+        </service>
+
+        <receiver
+            android:name=".ResultSink"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.actctl.installer.SESSION_RESULT" />
+            </intent-filter>
+        </receiver>
+
+        <!-- v12.15：控制器放行给系统安装器后广播过来，先把原 App 拉回前台，再秒级弹顶部灵动岛提示卡 -->
+        <receiver
+            android:name=".OfferReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.actctl.installer.action.SHOW_OFFER_FLOAT" />
+                <action android:name="com.actctl.installer.action.TAKEOVER_FAILED_OVERLAY" />
+            </intent-filter>
+        </receiver>
+
+    </application>
+</manifest>
