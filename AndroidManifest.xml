@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.actctl.installer"
-    android:versionCode="82"
-    android:versionName="13.74">
+    android:versionCode="83"
+    android:versionName="13.75">
 
     <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="33" />
 
@@ -147,6 +147,18 @@
         <service
             android:name=".InstallService"
             android:exported="false" />
+
+        <!-- v13.75：无法接管的安装放行给系统安装器后，用真实 Activity 盖在系统安装器上面显示「取消 / 去安装」确认卡
+             （系统安装器会压住非系统悬浮窗，Activity 不会被压住） -->
+        <activity
+            android:name=".OfferPromptActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:launchMode="singleTask"
+            android:taskAffinity="com.actctl.installer.offerprompt"
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:screenOrientation="portrait" />
 
         <!-- v13.57：控制器 root am start 唤醒进程并挂提示卡（透明 Activity，独立任务，不露出主页） -->
         <activity

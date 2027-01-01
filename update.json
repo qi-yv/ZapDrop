@@ -1,6 +1,6 @@
 {
-  "version": "13.74",
-  "url": "https://cdn.jsdelivr.net/gh/qi-yv/ZapDrop@v13.74/ZapDrop-v13.74.apk",
-  "fallback_url": "https://raw.githubusercontent.com/qi-yv/ZapDrop/main/ZapDrop-v13.74.apk",
-  "page": "https://github.com/qi-yv/ZapDrop/releases/tag/v13.74"
+  "version": "13.75",
+  "url": "https://cdn.jsdelivr.net/gh/qi-yv/ZapDrop@v13.75/ZapDrop-v13.75.apk",
+  "fallback_url": "https://raw.githubusercontent.com/qi-yv/ZapDrop/main/ZapDrop-v13.75.apk",
+  "page": "https://github.com/qi-yv/ZapDrop/releases/tag/v13.75"
 }

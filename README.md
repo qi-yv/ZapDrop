@@ -6,8 +6,8 @@
 
 - 应用名：ZapDrop
 - 包名：`com.actctl.installer`
-- 当前版本：v13.74（versionCode 82）
-- 发布 APK：`ZapDrop-v13.74.apk`（GitHub 发布包 / Releases）
+- 当前版本：v13.75（versionCode 83）
+- 发布 APK：`ZapDrop-v13.75.apk`（GitHub 发布包 / Releases）
 - 最低系统：Android 11（API 30）
 - 目标系统：Android 13（API 33）
 - 实现：纯 Java + Android 原生组件 + 单文件 WebView 界面，无 Gradle 依赖
@@ -15,6 +15,7 @@
 ## 功能范围
 
 - 接管系统安装请求，由控制器进程执行安装，不再反复跳转系统安装器。
+- 无法接管的应用（如第三方 App 私有 `content://` 更新包）放行给系统安装器时，在原界面之上显示「取消 / 去安装」确认卡，不会被系统安装器窗口覆盖。
 - 支持 `.apk` 单包，以及 `.apks`、`.xapk`、`.apkm`、含 APK 的 `.zip` 合集。
 - 合集按本机 ABI、屏幕密度和功能模块自动挑选 base / split 分包。
 - 支持批量安装，并行安装管道上限 8 路。
@@ -127,7 +128,7 @@ ZapDrop 自身不实现病毒库或杀毒引擎，安全检测能力主要借用
 
 ```text
 app/
-├─ ZapDrop-v13.74.apk            # 可直接安装的发布包
+├─ ZapDrop-v13.75.apk            # 可直接安装的发布包
 ├─ AndroidManifest.xml           # 清单、权限、Intent 入口与版本号
 ├─ build_apk.ps1                 # PowerShell 构建脚本
 ├─ update.json                   # 更新检测清单（最新版本号与 APK 下载地址）

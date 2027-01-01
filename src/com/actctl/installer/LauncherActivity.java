@@ -727,7 +727,7 @@ public class LauncherActivity extends Activity {
             String v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
             if (v != null && v.length() > 0) return v;
         } catch (Throwable t) { }
-        return "13.74";
+        return "13.75";
     }
 
     static class UpdateInfo {

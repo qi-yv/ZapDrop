@@ -336,15 +336,17 @@ public class CtlCore {
         log((block ? "BLOCK " : "allow ") + sb);
         if (block && isInstallIntent) {
             if (!canTakeOver(it)) {
-                // v13.50：吃不下（私有 content:// 等）→ 不弹「取消 / 去安装」确认卡，不抓虚拟屏，
-                // 直接放行原始 intent 交给 vivo 系统安装器（URI 临时授权只在原始 intent 里）；
-                // 同时直接弹一个「无法接管安装」提示（只有一个「知道了」），点掉后就是系统安装器界面。
+                // v13.75：吃不下（私有 content:// 等）→ 必须直接放行原始 intent 给 vivo 系统安装器，
+                // URI 临时授权只在原始 intent 里，先拦再转交会授权丢失；
+                // 放行后立刻在系统安装器上面盖一个真正的 Activity 确认卡（不能用悬浮窗：
+                // vivo 系统安装器窗口带 HIDE_NON_SYSTEM_OVERLAY_WINDOWS，会把非系统悬浮窗全局压住）。
                 passFlowUntil = System.currentTimeMillis() + 600000L;
                 pendingInterceptIntent = null;
-                log("PASS-THROUGH 直接交给系统安装器 + 弹无法接管提示 " + sb);
+                final Intent copy = new Intent(it);
+                log("PASS-THROUGH 直接交给系统安装器 + Activity 确认卡 " + sb);
                 Q.add(new Runnable() {
                     public void run() {
-                        runAmNoticeText("无法接管安装", "无法由ZapDrop接管，已交给系统安装器处理。");
+                        promptPassThrough(copy);
                     }
                 });
                 return true;
@@ -1620,6 +1622,158 @@ public class CtlCore {
             writeAllText(rf, "ok=1\nout=" + oneLine(out));
             try { android.system.Os.chmod(rf.getAbsolutePath(), 0666); } catch (Throwable t3) { }
         } catch (Throwable t2) {
+        }
+    }
+
+    static String topResumedLine() {
+        try {
+            String dump = execCmdFast(1200, "/system/bin/dumpsys", "activity", "activities");
+            if (dump == null) return null;
+            int p = dump.indexOf("topResumedActivity=");
+            if (p < 0) return null;
+            int e = dump.indexOf('\n', p);
+            return e > p ? dump.substring(p, e) : dump.substring(p);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    static boolean isInstallerTopLine(String line) {
+        if (line == null) return false;
+        if (line.contains(".InstallStart")) return false;
+        return line.contains("packageinstaller");
+    }
+
+    static String newOfferToken() {
+        return Long.toString(System.currentTimeMillis(), 36)
+                + Integer.toString(new java.util.Random().nextInt(0xffff), 36);
+    }
+
+    /** v13.75：无法接管的安装放行后，等系统安装器成为顶层界面，再把 OfferPromptActivity 盖到它上面。
+     *  用真实 Activity 而不是悬浮窗：系统安装器窗口带 HIDE_NON_SYSTEM_OVERLAY_WINDOWS，悬浮窗会被压住，
+     *  但 Activity 不会被压住；点「去安装」结束本页直接露出下面的系统安装器，点「取消」force-stop 它。 */
+    static void promptPassThrough(final Intent orig) {
+        String label;
+        String auth = null;
+        try {
+            label = rawAppLabelOf(orig == null ? null : orig.getData());
+        } catch (Throwable t) {
+            label = "该应用";
+        }
+        if (label == null || label.trim().length() == 0) label = "该应用";
+        try {
+            auth = (orig == null || orig.getData() == null) ? null : orig.getData().getAuthority();
+        } catch (Throwable t) { }
+        boolean top = false;
+        long deadline = System.currentTimeMillis() + 3000;
+        while (System.currentTimeMillis() < deadline && !shuttingDown) {
+            String line = topResumedLine();
+            if (line != null && isInstallerTopLine(line)) {
+                top = true;
+                log("prompt-pass: installer on top (" + line.trim() + ")");
+                break;
+            }
+            try { Thread.sleep(40); } catch (Throwable t) { break; }
+        }
+        if (shuttingDown) return;
+        if (top) {
+            // 给系统安装器一点时间把确认页/检测页画出来，避免我们 Activity 先上、安装器后上把它盖住
+            try { Thread.sleep(80); } catch (Throwable t) { }
+        }
+        final String tok = newOfferToken();
+        boolean ok = startOfferPromptViaAm(label, auth, tok);
+        log("prompt-pass: offer activity am ok=" + ok + " top=" + top + " l=" + label + " tok=" + tok);
+        if (ok) {
+            keepOfferPromptOnTop(label, auth, tok);
+        } else {
+            // 兜底：直接广播旧提示卡（没有悬浮窗权限/启动失败时至少有个提示）
+            runAmNoticeText("无法接管安装", "无法由ZapDrop接管，请直接使用系统安装器继续安装。");
+        }
+    }
+
+    /** 放行后 vivo 系统安装器还会在后台切页（InstallStart → 检测页 → 确认页），
+     *  若它把确认页再次拉到前面，就重新 am start 单例 OfferPromptActivity 把确认卡顶回最上层。 */
+    static void keepOfferPromptOnTop(final String label, final String auth, final String tok) {
+        Thread th = new Thread(new Runnable() {
+            public void run() {
+                long started = System.currentTimeMillis();
+                long deadline = started + 15000;
+                int reasserts = 0;
+                while (System.currentTimeMillis() < deadline && !shuttingDown) {
+                    try { Thread.sleep(220); } catch (Throwable t) { break; }
+                    try {
+                        File active = new File(CTL_DIR, "offer_" + tok + ".active");
+                        File done = new File(CTL_DIR, "offer_" + tok + ".done");
+                        if (done.exists()) break;
+                        if (!active.exists()) {
+                            if (System.currentTimeMillis() - started > 1800) break;
+                            continue;
+                        }
+                        String line = topResumedLine();
+                        if (line != null && line.contains("OfferPromptActivity")) continue;
+                        if (line != null && line.contains("packageinstaller")) {
+                            boolean ok = startOfferPromptViaAm(label, auth, tok);
+                            reasserts++;
+                            log("prompt-pass: reassert prompt ok=" + ok + " #" + reasserts
+                                    + " top=" + line.trim());
+                        }
+                    } catch (Throwable t) { }
+                }
+                try {
+                    File done = new File(CTL_DIR, "offer_" + tok + ".done");
+                    if (done.exists()) {
+                        done.delete();
+                        new File(CTL_DIR, "offer_" + tok + ".active").delete();
+                    }
+                } catch (Throwable t) { }
+            }
+        });
+        th.setDaemon(true);
+        th.start();
+    }
+
+    static boolean startOfferPromptViaAm(String label, String auth, String tok) {
+        try {
+            ArrayList<String> cmd = new ArrayList<String>();
+            cmd.add("/system/bin/am");
+            cmd.add("start");
+            cmd.add("--user");
+            cmd.add("0");
+            cmd.add("-n");
+            cmd.add(APP_PKG + "/.OfferPromptActivity");
+            cmd.add("-f");
+            cmd.add("0x10000000");
+            cmd.add("--es");
+            cmd.add("l");
+            cmd.add(label == null ? "该应用" : label);
+            if (auth != null && auth.length() > 0) {
+                cmd.add("--es");
+                cmd.add("a");
+                cmd.add(auth);
+            }
+            if (tok != null && tok.length() > 0) {
+                cmd.add("--es");
+                cmd.add("tok");
+                cmd.add(tok);
+            }
+            ProcessBuilder pb = new ProcessBuilder(cmd);
+            pb.redirectErrorStream(true);
+            Process p = pb.start();
+            BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()));
+            String line;
+            boolean started = false;
+            boolean error = false;
+            while ((line = br.readLine()) != null) {
+                log("prompt-pass> " + line);
+                if (line.contains("Starting: Intent") || line.contains("Warning: Activity not started")) started = true;
+                if (line.startsWith("Error:") || line.contains("Exception")) error = true;
+            }
+            int rc = p.waitFor();
+            log("prompt-pass am rc=" + rc + " started=" + started + " err=" + error);
+            return rc == 0 && started && !error;
+        } catch (Throwable t) {
+            log("prompt-pass am err " + t);
+            return false;
         }
     }
 
